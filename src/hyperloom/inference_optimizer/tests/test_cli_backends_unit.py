@@ -364,6 +364,42 @@ def test_proposal_scorer_explicit_models(monkeypatch) -> None:
     assert out[1]["models"] == ("m1", "m2")
 
 
+def test_proposal_scorer_subscription_uses_codex_model_and_runtime(monkeypatch) -> None:
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    monkeypatch.setattr(clib, "ProposalScorer", lambda **kw: ("scorer", kw))
+    args = argparse.Namespace(
+        proposal_scoring=True,
+        proposal_scorer_models=",".join(clib.DEFAULT_SCORER_MODELS),
+        codex_auth="subscription",
+        codex_model="gpt-subscription",
+        codex_reasoning_effort="max",
+    )
+    out = clib._build_proposal_scorer(args, Path("/tmp/session"))
+    assert out[0] == "scorer"
+    assert out[1]["models"] == ("gpt-subscription",)
+    assert out[1]["protocol"] == "codex"
+    assert out[1]["codex_auth_mode"] == "subscription"
+    assert out[1]["codex_reasoning_effort"] == "max"
+    assert out[1]["session_dir"] == Path("/tmp/session")
+
+
+def test_proposal_scorer_subscription_keeps_explicit_codex_models(monkeypatch) -> None:
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    monkeypatch.setattr(clib, "ProposalScorer", lambda **kw: ("scorer", kw))
+    args = argparse.Namespace(
+        proposal_scoring=True,
+        proposal_scorer_models="gpt-a,gpt-b",
+        codex_auth="subscription",
+        codex_model="gpt-default",
+        codex_reasoning_effort="high",
+    )
+    out = clib._build_proposal_scorer(args)
+    assert out[1]["models"] == ("gpt-a", "gpt-b")
+    assert out[1]["protocol"] == "codex"
+
+
 def test_proposal_scoring_flag_parsing() -> None:
     from hyperloom.inference_optimizer.cli.parser import _build_parser
 

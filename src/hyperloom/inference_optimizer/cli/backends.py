@@ -210,10 +210,26 @@ def _build_proposal_scorer(
         # ProposalScorer is OpenAI-compatible only.
         return None
     raw = getattr(args, "proposal_scorer_models", None)
+    auth_mode = resolve_codex_auth_mode(str(getattr(args, "codex_auth", "") or "") or None)
+    subscription = auth_mode == "subscription"
     if raw is None:
-        models = tuple(DEFAULT_SCORER_MODELS)
+        models = (str(getattr(args, "codex_model", "") or llm_config.DEFAULT_CODEX_MODEL),) if subscription else tuple(DEFAULT_SCORER_MODELS)
     else:
         models = tuple(m for m in (s.strip() for s in str(raw).split(",")) if m)
+        # argparse materializes the gateway-oriented default string even when the
+        # operator did not touch this flag.  On a subscription route those mixed
+        # Claude/Gemini/Kimi slugs are not Codex models, so use the selected
+        # Codex model unless the operator supplied a genuinely different list.
+        if subscription and models == tuple(DEFAULT_SCORER_MODELS):
+            models = (str(getattr(args, "codex_model", "") or llm_config.DEFAULT_CODEX_MODEL),)
     if not models:
         return None
-    return ProposalScorer(models=models, session_dir=session_dir)
+    return ProposalScorer(
+        models=models,
+        session_dir=session_dir,
+        protocol="codex" if subscription else "openai",
+        codex_auth_mode=auth_mode if subscription else "",
+        codex_reasoning_effort=(
+            str(getattr(args, "codex_reasoning_effort", None) or "") if subscription else ""
+        ),
+    )

@@ -12,7 +12,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from hyperloom.common.llm_config import (
     LLMConfigError,
@@ -155,9 +155,13 @@ class ProposalScorer:
     """Score proposals without ranking or selecting them."""
 
     models: tuple[str, ...] = DEFAULT_SCORER_MODELS
-    # Scorer talks the OpenAI protocol, so prefer the OpenAI-side key/URL.
+    # Gateway scoring uses OpenAI-compatible chat completions. Subscription
+    # scoring uses the official Codex runtime and therefore never needs these.
+    protocol: Literal["openai", "codex"] = "openai"
     api_key_env: str = "OPENAI_API_KEY"
     base_url_env: str = "OPENAI_BASE_URL"
+    codex_auth_mode: str = ""
+    codex_reasoning_effort: str = ""
     # Large cap so reasoning raters can finish reasoning and still emit the scores JSON.
     max_completion_tokens: int = 4096
     call_timeout_s: float = field(
@@ -180,14 +184,20 @@ class ProposalScorer:
         self.models = tuple(m for m in (str(x).strip() for x in (self.models or ())) if m)
         if len(self.models) != len(set(self.models)):
             raise ValueError("duplicate scorer model slug(s) in models")
+        if self.protocol not in ("openai", "codex"):
+            raise ValueError(f"unsupported proposal scorer protocol: {self.protocol!r}")
         if self.client_factory is not None:
+            if self.protocol != "openai":
+                raise ValueError("client_factory is only valid for the OpenAI proposal scorer")
             self._client = self.client_factory()
             return
-        # Lazy: construct on first use so an unconfigured env degrades per-call.
+        # Lazy: construct on first use so an unconfigured gateway degrades per-call.
         self._client = None
 
     def _ensure_client(self) -> Any:
-        """Return the cached client, constructing one on first use."""
+        """Return the cached gateway client, constructing one on first use."""
+        if self.protocol != "openai":
+            raise RuntimeError("ProposalScorer Codex mode has no OpenAI client")
         if self._client is not None:
             return self._client
         try:
@@ -243,30 +253,54 @@ class ProposalScorer:
         phase: str | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Score every proposal with a single model (raises on failure; caller records the per-model error)."""
-        client = self._ensure_client()
         full_prompt = f"{prompt}\n\n{_SCORING_INSTRUCTIONS}"
-        messages = [{"role": "user", "content": full_prompt}]
         _t0 = time.perf_counter()
 
-        # The proxy only accepts streamed requests; the shared helper accumulates the deltas and pulls usage from the
-        # final chunk.
-        create_params = apply_reasoning_effort(
-            {
-                "model": model,
-                "messages": messages,
-                "max_completion_tokens": self.max_completion_tokens,
-            }
-        )
         try:
-            text, usage = await asyncio.wait_for(
-                astream_chat_completion_text(
-                    client,
+            if self.protocol == "codex":
+                from hyperloom.common.codex_session import run_codex_turn
+
+                cwd = (self.session_dir / "runtime" / "proposal-scorer-codex") if self.session_dir else Path.cwd()
+                cwd.mkdir(parents=True, exist_ok=True)
+                result = await run_codex_turn(
+                    prompt=full_prompt,
+                    developer_instructions=(
+                        "You are an advisory performance-proposal rater. Follow the user scoring contract exactly "
+                        "and return only its requested JSON object."
+                    ),
+                    cwd=cwd,
+                    model=model,
+                    timeout_sec=self.call_timeout_s,
+                    sandbox_mode="read-only",
+                    auth_mode=self.codex_auth_mode,
+                    reasoning_effort=self.codex_reasoning_effort,
                     component="proposal_scorer",
                     operation="score_proposal",
-                    **create_params,
-                ),
-                timeout=self.call_timeout_s,
-            )
+                )
+                if result.error:
+                    raise RuntimeError(result.error)
+                text, usage = result.text, result.usage
+            else:
+                client = self._ensure_client()
+                messages = [{"role": "user", "content": full_prompt}]
+                # The proxy only accepts streamed requests; the shared helper accumulates the deltas and pulls usage
+                # from the final chunk.
+                create_params = apply_reasoning_effort(
+                    {
+                        "model": model,
+                        "messages": messages,
+                        "max_completion_tokens": self.max_completion_tokens,
+                    }
+                )
+                text, usage = await asyncio.wait_for(
+                    astream_chat_completion_text(
+                        client,
+                        component="proposal_scorer",
+                        operation="score_proposal",
+                        **create_params,
+                    ),
+                    timeout=self.call_timeout_s,
+                )
         except asyncio.TimeoutError as exc:
             error = RuntimeError(f"timed out after {self.call_timeout_s:.0f}s")
             self._trace_scorer_llm_failure(
@@ -337,8 +371,12 @@ class ProposalScorer:
             input_tokens = None
             output_tokens = None
             if usage is not None:
-                pt = getattr(usage, "prompt_tokens", None)
-                ct = getattr(usage, "completion_tokens", None)
+                if isinstance(usage, dict):
+                    pt = usage.get("input_tokens", usage.get("prompt_tokens"))
+                    ct = usage.get("output_tokens", usage.get("completion_tokens"))
+                else:
+                    pt = getattr(usage, "prompt_tokens", None)
+                    ct = getattr(usage, "completion_tokens", None)
                 input_tokens = int(pt) if pt is not None else None
                 output_tokens = int(ct) if ct is not None else None
             record = LLMCallRecord(

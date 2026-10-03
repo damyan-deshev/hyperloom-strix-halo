@@ -245,6 +245,69 @@ async def test_scoring_without_session_dir_writes_no_trace(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_codex_subscription_scoring_uses_official_runtime(monkeypatch, tmp_path: Path):
+    from hyperloom.common.codex_session import CodexSessionResult
+    import hyperloom.common.codex_session as codex_session
+
+    calls: list[dict[str, Any]] = []
+
+    async def _fake_turn(**kwargs):
+        calls.append(kwargs)
+        return CodexSessionResult(
+            text=_scores_json(("proposal_0", 8.5, "strong fit"), ("proposal_1", 3.0, "weak")),
+            usage={"input_tokens": 222, "output_tokens": 33},
+            thread_id="thread-test",
+        )
+
+    monkeypatch.setattr(codex_session, "run_codex_turn", _fake_turn)
+    session_dir = tmp_path / "SESSION"
+    session_dir.mkdir()
+    scorer = ProposalScorer(
+        models=("gpt-subscription",),
+        protocol="codex",
+        codex_auth_mode="subscription",
+        codex_reasoning_effort="max",
+        session_dir=session_dir,
+    )
+
+    out = await scorer.score(gap=_GAP, proposals=_PROPOSALS, task_id="spec-codex")
+
+    assert out["models"]["gpt-subscription"]["cuda_graph_bs_512"]["score"] == 8.5
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["model"] == "gpt-subscription"
+    assert call["auth_mode"] == "subscription"
+    assert call["reasoning_effort"] == "max"
+    assert call["sandbox_mode"] == "read-only"
+    assert call["component"] == "proposal_scorer"
+    assert call["operation"] == "score_proposal"
+
+    rows = [r for r in _read_jsonl(llm_calls_path(session_dir)) if r["component"] == "proposal_scorer"]
+    assert len(rows) == 1
+    assert rows[0]["input_tokens"] == 222
+    assert rows[0]["output_tokens"] == 33
+
+
+@pytest.mark.asyncio
+async def test_codex_subscription_scoring_failure_degrades_per_model(monkeypatch):
+    from hyperloom.common.codex_session import CodexSessionResult
+    import hyperloom.common.codex_session as codex_session
+
+    async def _fake_turn(**_kwargs):
+        return CodexSessionResult(error="subscription runtime unavailable")
+
+    monkeypatch.setattr(codex_session, "run_codex_turn", _fake_turn)
+    scorer = ProposalScorer(
+        models=("gpt-subscription",),
+        protocol="codex",
+        codex_auth_mode="subscription",
+    )
+    out = await scorer.score(gap=_GAP, proposals=_PROPOSALS)
+    assert out["models"] == {}
+    assert "subscription runtime unavailable" in out["errors"]["gpt-subscription"]
+
+
+@pytest.mark.asyncio
 async def test_group_prompt_contains_all_proposals_and_gap():
     behaviour = {"m1": _scores_json(("proposal_0", 7.0, "x"))}
     scorer = _make_scorer(behaviour)
