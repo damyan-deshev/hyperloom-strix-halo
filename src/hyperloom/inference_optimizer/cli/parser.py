@@ -281,6 +281,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--benchmark-scripts-dir instead of shipping a framework definition.",
     )
     opt.add_argument(
+        "--engine-contract", default=None, metavar="JSON",
+        help="Enable native engine authoring for custom/bypass on one node. Seal the operator's "
+        "model/evaluator/workload contract; source and the named build recipe remain editable. "
+        "Specialists time-share the existing GPU lease and candidates use isolated build artifacts.",
+    )
+    opt.add_argument(
         "--framework-path",
         default=None,
         metavar="DIR",

@@ -1851,6 +1851,9 @@ async def _run_optimize(args: argparse.Namespace) -> int:
             gpu_type=os.environ.get("GPU_TYPE") or state.gpu_type,
         )
         _persist_operator_supplied_paths(state)
+        from hyperloom.engine.session import configure_engine_session
+
+        configure_engine_session(args, state, session_dir)
         # The partition shape is part of the measurement contract, so it resumes on the same restore / apply / persist
         # path as the paths above.
         _restore_partition_shape_from_state(args, state)

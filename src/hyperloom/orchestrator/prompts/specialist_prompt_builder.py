@@ -25,6 +25,7 @@ from hyperloom.common.perf_metric import is_agentx_mode
 from hyperloom.common.prompt_safety import defang_prompt_structure
 from hyperloom.inference_optimizer.framework_paths import framework_import_name
 from .agentx_context import corpus_lines, grading_lines
+from .engine_focus import focus_engine_specialist
 
 from ..specialists.domains import (
     DEFAULT_SPECIALIST_MAX_TURNS,
@@ -57,6 +58,12 @@ RECIPE_SITES_DISABLED_VALUES: frozenset[str] = frozenset({"none", "off", "disabl
 # ``inp.notes``. Boilerplate that is the same for every dispatch of a given kind
 # lives here so it is maintained in one place.
 _TASK_KIND_BRIEFS: dict[str, str] = {
+    "engine_authoring": (
+        "Author a coherent engine-level improvement from live source and profiling evidence. "
+        "On the GPUs leased to this task, build and iterate on exploratory measurements. "
+        "Deliver source/recipe patches, including new files. The Coordinator independently "
+        "rebuilds, measures and checks correctness before KEEP. Do not modify the evaluator."
+    ),
     "framework_authoring": (
         "Read the upstream PR as inspiration, then deliver the best win for this"
         " model / hardware / workload — go beyond the diff where the live source justifies it."
@@ -823,6 +830,7 @@ def _focus_framework_rewrite_specialist(
 
 _DOMAIN_FOCUS_TEMPLATES: dict[str, "Callable[[SpecialistPromptInputs], list[str]]"] = {
     "serving_specialist": _focus_serving_specialist,
+    "engine_specialist": focus_engine_specialist,
     "framework_rewrite_specialist": _focus_framework_rewrite_specialist,
     "kernel_switch_specialist": _focus_kernel_switch_specialist,
     "comm_specialist": _focus_comm_specialist,

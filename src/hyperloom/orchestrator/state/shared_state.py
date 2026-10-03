@@ -481,6 +481,8 @@ class SharedState(_RenderMixin, GapsStateMixin, _PhaseStateMixin):
     # ``--extra-env NAME=VALUE`` pins.
     operator_extra_env: dict[str, str] = field(default_factory=dict)
     # Operator-supplied custom-workload paths.
+    # Sealed native-engine contract reference; only explicit engine campaigns populate it.
+    engine_contract: dict[str, str] = field(default_factory=dict)
     bypass_scripts_dir: str = ""
     framework_repo_path: str = ""
     # ``HYPERLOOM_BENCHMARK_BACKEND`` at seed time (``bypass`` for custom).

@@ -58,6 +58,9 @@ class SpecialistDispatchCollaborator(CoordinatorCollaborator):
         from .domains import normalize_dispatch_tags
         from .profile import resolve_specialist_profile
 
+        from hyperloom.engine.session import warm_engine_specialist
+
+        warm_engine_specialist(params, state)
         # Bench-capable specialists run a real serving + benchmark loop, so
         # default needs_gpu to route them through the gpu_specialist_pool.
         if resolve_specialist_profile(params).reserves_benchmark_lane:

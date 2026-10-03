@@ -380,6 +380,9 @@ def _seed_shared_state(
             getattr(args, "conc_sweep_total_budget_sec", 9000) or 0,
         ),
     )
+    from hyperloom.engine.session import configure_engine_session
+
+    configure_engine_session(args, state, session_dir)
     state.save(session_dir)
     return state
 

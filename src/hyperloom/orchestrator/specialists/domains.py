@@ -44,6 +44,17 @@ PR_QUERY_REPOS: tuple[str, ...] = (
 # Canonical catalogue of knowledge-domain anchors.
 SPECIALIST_DOMAINS: tuple[SpecialistDomain, ...] = (
     SpecialistDomain(
+        key="engine_specialist",
+        layer="native inference runtime / graph / kernels / build / derived weights",
+        kb_anchor="engine",
+        llm_selectable=False,
+        description=(
+            "Operator-enabled engine author. Changes the complete native source implementation "
+            "under a sealed model/hardware/workload contract, builds and measures on leased GPUs, "
+            "and submits source/recipe diffs to the normal independent KEEP gate."
+        ),
+    ),
+    SpecialistDomain(
         key="serving_specialist",
         layer="sglang / vllm scheduler / cuda_graph / kv_cache",
         kb_anchor="framework",
@@ -266,9 +277,11 @@ def get_domain(key: str) -> SpecialistDomain | None:
     return None
 
 
-def authoring_domain_for_framework(framework: str | None) -> str:
+def authoring_domain_for_framework(framework: str | None, *, engine_mode: bool = False) -> str:
     """Return the authoring domain that matches a framework's kind."""
     name = str(framework or "").strip().lower()
+    if engine_mode and name == "custom":
+        return "engine_specialist"
     if not name:
         return "serving_specialist"
     from hyperloom.inference_optimizer import framework_registry

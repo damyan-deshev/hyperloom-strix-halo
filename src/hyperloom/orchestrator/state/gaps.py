@@ -305,7 +305,10 @@ class GapRefreshCollaborator(CoordinatorCollaborator):
         """
         from ..specialists.domains import authoring_domain_for_framework
 
-        return authoring_domain_for_framework(getattr(self.shared_state, "framework", ""))
+        return authoring_domain_for_framework(
+            getattr(self.shared_state, "framework", ""),
+            engine_mode=bool(getattr(self.shared_state, "engine_contract", None)),
+        )
 
     @staticmethod
     def _gap_layer_for_action(action: str, framework: str = "") -> tuple[str, str]:
