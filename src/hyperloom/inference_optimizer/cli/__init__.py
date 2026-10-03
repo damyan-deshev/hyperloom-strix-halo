@@ -807,6 +807,14 @@ def _probe_critic_review_model(args: argparse.Namespace, *, codex_follows_claude
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(2)
 
+    if protocol == "codex":
+        # Subscription entitlement/model validation belongs to the official
+        # Codex runtime, not to an OpenAI API probe. The backend's first SDK
+        # turn will surface an account-specific model error without requiring an
+        # API key or spending API credits here.
+        print(f"Preflight: critic uses Codex subscription runtime with model {model!r}")
+        return
+
     messages = [{"role": "user", "content": "Reply with OK."}]
     last_error: BaseException | None = None
     for delay in (0.0, *_CATALOG_RETRY_DELAYS_SEC):

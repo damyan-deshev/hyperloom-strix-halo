@@ -25,6 +25,8 @@ def _clear_provider_env(monkeypatch) -> None:
         "DEEPSEEK_BASE_URL",
         "DEEPSEEK_API_KEY",
         "LLM_GATEWAY_KEY",
+        "CODEX_HOME",
+        "HYPERLOOM_CODEX_AUTH_MODE",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -127,6 +129,29 @@ def test_build_backends_oauth_only_uses_anthropic_critic_protocol(monkeypatch) -
     assert b["critic"][0] == "critic_agent"
     assert b["critic"][1]["protocol"] == "anthropic"
 
+
+
+
+def test_build_backends_codex_subscription_uses_codex_critic(monkeypatch, tmp_path) -> None:
+    _clear_provider_env(monkeypatch)
+    home = tmp_path / "codex"
+    home.mkdir()
+    (home / "auth.json").write_text("opaque", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    b = _build(
+        critic_choice="agent",
+        critic_agent_root=Path("/tmp/critic"),
+        codex_auth_mode="subscription",
+        codex_reasoning_effort="xhigh",
+    )
+    assert b["orchestration"][0] == "codex"
+    assert b["orchestration"][1]["auth_mode"] == "subscription"
+    assert b["orchestration"][1]["reasoning_effort"] == "xhigh"
+    assert b["critic"][0] == "critic_agent"
+    assert b["critic"][1]["protocol"] == "codex"
+    assert b["critic"][1]["codex_auth_mode"] == "subscription"
+    assert b["critic"][1]["codex_reasoning_effort"] == "xhigh"
 
 def test_build_backends_forced_openai_protocol_wins_over_dual_config(monkeypatch) -> None:
     """With both sides configured, auto follows the Claude orchestration; the flag must override it."""

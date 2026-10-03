@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from hyperloom.common.codex_session import CodexSessionError, run_codex_turn
 from hyperloom.common.framework_arm import review_row_id
 from hyperloom.common.llm_config import (
     DEFAULT_CODEX_MODEL,
@@ -394,7 +395,9 @@ class CriticAgentBackend:
     action_verdict_policy: dict[str, str] = field(default_factory=dict)
     name: str = "critic-agent"
     # Review inference protocol.
-    protocol: Literal["openai", "anthropic"] = "openai"
+    protocol: Literal["openai", "anthropic", "codex"] = "openai"
+    codex_auth_mode: str = ""
+    codex_reasoning_effort: str = ""
     # Claude model id used when ``protocol == "anthropic"`` (falls back to ``codex_model`` when unset).
     claude_model: str | None = None
 
@@ -454,6 +457,10 @@ class CriticAgentBackend:
         )
         if self.protocol == "anthropic":
             self._require_anthropic_transport()
+        elif self.protocol == "codex":
+            # The official Codex SDK owns ChatGPT subscription authentication;
+            # no OpenAI API client is constructed in this protocol.
+            self._client = None
         elif self.codex_client_factory is not None:
             self._client = self.codex_client_factory()
         else:
@@ -1047,12 +1054,80 @@ class CriticAgentBackend:
                 max_tokens=max_tokens,
                 call_id=call_id,
             )
+        if self.protocol == "codex":
+            return await self._run_codex_sdk_reasoning(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                max_tokens=max_tokens,
+                call_id=call_id,
+            )
         return await self._run_openai_reasoning(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             max_tokens=max_tokens,
             call_id=call_id,
         )
+
+    async def _run_codex_sdk_reasoning(
+        self,
+        *,
+        system_prompt: str | None,
+        user_prompt: str,
+        max_tokens: int,
+        call_id: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Run critic review through the official Codex agent runtime.
+
+        ``max_tokens`` remains part of the critic contract for API transports;
+        the Codex SDK does not expose an equivalent output cap per turn, so the
+        developer instruction asks for the same concise JSON shape and the
+        runtime's own model limit remains authoritative.
+        """
+        workspace = self.session_dir / "runtime" / "critic-codex"
+        workspace.mkdir(parents=True, exist_ok=True)
+        developer = (system_prompt or "").strip()
+        if max_tokens > 0:
+            developer = "\n\n".join(
+                part for part in (
+                    developer,
+                    f"Keep the final review within approximately {max_tokens} output tokens and return the required JSON.",
+                ) if part
+            )
+        _t0 = time.perf_counter()
+        try:
+            result = await run_codex_turn(
+                prompt=user_prompt,
+                developer_instructions=developer,
+                cwd=workspace,
+                model=self._review_model,
+                timeout_sec=self._resolve_llm_timeouts()[1],
+                sandbox_mode="read-only",
+                auth_mode=self.codex_auth_mode,
+                reasoning_effort=self.codex_reasoning_effort,
+                component="critic",
+                operation="review",
+            )
+        except CodexSessionError as exc:
+            raise self._llm_call_failed(
+                f"Codex SDK call failed (critic-agent reasoning): {exc!r}",
+                latency_ms=int((time.perf_counter() - _t0) * 1000),
+                call_id=call_id,
+            ) from exc
+        latency_ms = int((time.perf_counter() - _t0) * 1000)
+        if result.error:
+            raise self._llm_call_failed(
+                f"Codex SDK call failed (critic-agent reasoning): {result.error}",
+                latency_ms=latency_ms,
+                call_id=call_id,
+            )
+        usage_acc = {
+            "input_tokens": int(result.usage.get("input_tokens", 0) or 0),
+            "output_tokens": int(result.usage.get("output_tokens", 0) or 0),
+            "cache_read_input_tokens": int(result.usage.get("cache_read_input_tokens", 0) or 0),
+            "reasoning_output_tokens": int(result.usage.get("reasoning_output_tokens", 0) or 0),
+        }
+        self._trace_critic_llm_call(usage_acc, latency_ms=latency_ms, call_id=call_id)
+        return result.text, "stop"
 
     async def _run_openai_reasoning(
         self,

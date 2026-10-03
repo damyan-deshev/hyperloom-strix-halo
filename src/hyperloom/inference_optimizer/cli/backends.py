@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from hyperloom.common import llm_config
+from hyperloom.common.codex_auth import resolve_codex_auth_mode
 from hyperloom.common.llm_config import has_anthropic_credential
 from hyperloom.inference_optimizer.session.session_paths import agent_dir
 from hyperloom.orchestrator.roles import (
@@ -22,7 +23,7 @@ from hyperloom.orchestrator.roles import (
 from hyperloom.orchestrator.roles.agent_role import default_role_registry
 from hyperloom.orchestrator.scoring.proposal_scorer import DEFAULT_SCORER_MODELS, ProposalScorer
 
-CRITIC_PROTOCOL_CHOICES: tuple[str, ...] = ("auto", "openai", "anthropic")
+CRITIC_PROTOCOL_CHOICES: tuple[str, ...] = ("auto", "openai", "anthropic", "codex")
 
 
 def _any_env_set(names: tuple[str, ...]) -> bool:
@@ -46,9 +47,16 @@ def _resolve_critic_protocol(requested: str, *, orchestration_on_codex: bool) ->
         raise ValueError(f"_build_backends: critic_protocol={requested!r} not in {set(CRITIC_PROTOCOL_CHOICES)}")
 
     if requested == "auto":
-        # The critic reviews on the side the orchestration model was validated on, so a launch configures one model
-        # and every role uses it.
-        return "openai" if orchestration_on_codex else "anthropic"
+        # A Codex-led subscription run must keep review inference on the same
+        # official runtime; the OpenAI chat-completions protocol requires an API
+        # key and would silently turn a subscription-only launch back into an
+        # API-billed one. Gateway-backed Codex keeps the historical OpenAI path.
+        if orchestration_on_codex:
+            try:
+                return "codex" if resolve_codex_auth_mode() == "subscription" else "openai"
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+        return "anthropic"
 
     if requested == "anthropic":
         # Asked through the registry rather than a local list of names, so a newly recognized credential form is
@@ -57,6 +65,13 @@ def _resolve_critic_protocol(requested: str, *, orchestration_on_codex: bool) ->
             raise ValueError(
                 "--critic-protocol=anthropic requires one of " + " / ".join(llm_config.ANTHROPIC_CREDENTIAL_ENV_ORDER)
             )
+        return requested
+
+    if requested == "codex":
+        if not llm_config.openai_agent_credentialed():
+            raise ValueError("--critic-protocol=codex requires a usable Codex agent credential/login")
+        if not llm_config.codex_agent_sdk_installed():
+            raise ValueError("--critic-protocol=codex requires the openai_codex SDK")
         return requested
 
     # Ask the resolver the review client will actually use, rather than re-deriving its key chain here.
@@ -134,6 +149,17 @@ def _build_backends(
                 protocol="anthropic",
                 claude_model=claude_model,
                 codex_model=codex_model,
+                kb_mode=critic_kb_mode,
+                action_verdict_policy=_policy,
+            )
+        elif protocol == "codex":
+            critic_backend = CriticAgentBackend(
+                critic_agent_root=critic_agent_root,
+                session_dir=session_dir,
+                protocol="codex",
+                codex_model=codex_model,
+                codex_auth_mode=codex_auth_mode,
+                codex_reasoning_effort=codex_reasoning_effort,
                 kb_mode=critic_kb_mode,
                 action_verdict_policy=_policy,
             )

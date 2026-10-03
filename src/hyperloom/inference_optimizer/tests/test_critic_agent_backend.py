@@ -2204,3 +2204,58 @@ async def test_anthropic_protocol_traces_cache_counters_separately(
     assert row["cache_read_input_tokens"] == 4000
     assert row["cache_creation_input_tokens"] == 300
     assert row["output_tokens"] == 500
+
+
+@pytest.mark.asyncio
+async def test_codex_subscription_critic_uses_agent_sdk_not_openai_client(
+    fake_critic_root: Path,
+    fake_session_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hyperloom.orchestrator.roles.critic_agent as critic_module
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_run_codex_turn(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return type(
+            "Result",
+            (),
+            {
+                "text": '{"review_verdicts": [], "advice": []}',
+                "usage": {
+                    "input_tokens": 12,
+                    "output_tokens": 7,
+                    "cache_read_input_tokens": 3,
+                    "reasoning_output_tokens": 2,
+                },
+                "error": "",
+            },
+        )()
+
+    monkeypatch.setattr(critic_module, "run_codex_turn", _fake_run_codex_turn)
+    backend = CriticAgentBackend(
+        critic_agent_root=fake_critic_root,
+        session_dir=fake_session_dir,
+        protocol="codex",
+        codex_model="gpt-test",
+        codex_auth_mode="subscription",
+        codex_reasoning_effort="xhigh",
+        static_context={},
+    )
+
+    text, finish = await backend._run_reasoning_loop(
+        system_prompt="review carefully",
+        user_prompt="judge bundle",
+        max_tokens=1000,
+        call_id="call-test",
+    )
+
+    assert finish == "stop"
+    assert "review_verdicts" in text
+    assert captured["model"] == "gpt-test"
+    assert captured["auth_mode"] == "subscription"
+    assert captured["reasoning_effort"] == "xhigh"
+    assert captured["sandbox_mode"] == "read-only"
+    assert captured["component"] == "critic"
+    assert backend._client is None
