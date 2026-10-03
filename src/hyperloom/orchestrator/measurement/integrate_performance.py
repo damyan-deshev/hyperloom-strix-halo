@@ -105,6 +105,8 @@ def integrate_measurement_fields(measurement: Mapping[str, Any]) -> dict[str, An
                 "launch_evidence",
                 "launch_evidence_path",
                 "server_log_path",
+                "engine_candidate",
+                "engine_reference",
             )
             if key in measurement
         },

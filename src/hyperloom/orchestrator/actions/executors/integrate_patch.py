@@ -2343,6 +2343,22 @@ class IntegratePatchExecutor:
             root = attempt.attempt_venv_root
             if root:
                 self._gc_attempt_dir(Path(root).parent)
+        if attempt.engine_receipt and getattr(state, "engine_contract", None):
+            from hyperloom.inference_optimizer.engine.contract import EngineContractError
+            from hyperloom.inference_optimizer.engine.transaction import settle_attempt
+
+            try:
+                result["engine_settlement"] = settle_attempt(
+                    session=self.session_dir, contract=state.engine_contract, receipt=attempt.engine_receipt,
+                    status=str(result.get("status") or ""), task_id=attempt.task_id,
+                    source_commit=_git_head_sha(attempt.framework_root) if accepted and attempt.framework_root else "",
+                )
+            except (EngineContractError, OSError) as exc:
+                # The source is already settled. Do not mislabel a committed KEEP
+                # as reverted. Retain the explicit export obligation for resume.
+                result["engine_settlement_error"] = str(exc)
+                state.set_stop_reason("engine_artifact_settlement_incomplete")
+                state.save(self.session_dir)
         return result
 
     # ---------------------------------------------------------------------------
@@ -4352,6 +4368,24 @@ class IntegratePatchExecutor:
         applied_artifacts = attempt.applied_artifacts
         extra_envs_applied = attempt.extra_envs_applied
         extra_server_args_applied = attempt.extra_server_args_applied
+        engine_contract = getattr(shared_state, "engine_contract", None) or {}
+        if engine_contract:
+            from hyperloom.inference_optimizer.engine.contract import EngineContractError
+            from hyperloom.inference_optimizer.engine.transaction import verify_benchmark
+
+            try:
+                if framework_root is None:
+                    raise EngineContractError("engine source root is missing")
+                attempt.engine_receipt = verify_benchmark(
+                    bench_result, contract=engine_contract, session=self.session_dir,
+                    source=framework_root, model=Path(shared_state.model_path),
+                )
+            except (EngineContractError, OSError) as exc:
+                return {
+                    "status": "reverted", "error_class": "engine_candidate_unqualified", "error": str(exc),
+                    "reason": str(exc), "bench_result": bench_result, "workspace": str(output_root),
+                    "specialist_task_id": specialist_task_id,
+                }
         # Grade against the current live anchor, not a stale task snapshot.
         base_tput, anchor_drifted = resolve_anchor_with_drift(
             float(params.get("base_tput") or 0.0),

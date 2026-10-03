@@ -13,7 +13,7 @@ from typing import Any
 
 CONTRACT_ENV = "HYPERLOOM_ENGINE_CONTRACT"
 MAX_JSON_BYTES = 4 * 1024 * 1024
-STAGES = ("build", "prepare", "validate", "benchmark")
+STAGES = ("build", "prepare", "validate", "benchmark", "profile")
 
 
 class EngineContractError(ValueError):
@@ -116,7 +116,7 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
         raise EngineContractError("objective metric and unit must be non-empty strings")
     commands = data["commands"]
     if not isinstance(commands, dict) or {"build", "validate", "benchmark"} - set(commands) or set(commands) - set(STAGES):
-        raise EngineContractError("commands requires build, validate, benchmark; prepare is optional")
+        raise EngineContractError("commands requires build, validate, benchmark; prepare and profile are optional")
     for name, command in commands.items():
         _command(command, f"commands.{name}")
     outputs = data["runtime_files"]

@@ -13,6 +13,7 @@ import hashlib
 import os
 import stat
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -34,11 +35,13 @@ def write_json(path: Path, document: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def file_hash(path: Path) -> str:
+def file_hash(path: Path, *, deadline: float | None = None) -> str:
     """Stream a potentially multi-gigabyte artifact; never read it all into RAM."""
     result = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise EngineContractError("candidate wall budget exhausted while hashing artifacts")
             result.update(block)
     return result.hexdigest()
 
@@ -51,10 +54,10 @@ def stamp(path: Path) -> list[int]:
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode & 0o777]
 
 
-def file_record(path: Path) -> dict[str, Any]:
+def file_record(path: Path, *, deadline: float | None = None) -> dict[str, Any]:
     """Hash a file only when it is stable across the read."""
     before = stamp(path)
-    sha = file_hash(path)
+    sha = file_hash(path, deadline=deadline)
     if stamp(path) != before:
         raise EngineContractError(f"file changed while hashing: {path}")
     return {"sha256": sha, "size_bytes": before[2], "stamp": before, "resolved_path": str(path.resolve())}
@@ -91,7 +94,8 @@ def _members(root: Path, *, source: bool) -> list[Path]:
     return result
 
 
-def inventory(root: Path, *, source: bool = False, allow_external_links: bool = False) -> dict[str, Any]:
+def inventory(root: Path, *, source: bool = False, allow_external_links: bool = False,
+              deadline: float | None = None) -> dict[str, Any]:
     """Fingerprint source, model, or a derived tree, including filenames and mode."""
     root = root.resolve()
     files: dict[str, Any] = {}
@@ -99,7 +103,7 @@ def inventory(root: Path, *, source: bool = False, allow_external_links: bool = 
         if not allow_external_links and path.resolve() != root and not path.resolve().is_relative_to(root):
             raise EngineContractError(f"artifact escapes its owner tree: {path}")
         key = path.name if root.is_file() else str(path.relative_to(root))
-        files[key] = file_record(path)
+        files[key] = file_record(path, deadline=deadline)
     content = {name: {k: row[k] for k in ("sha256", "size_bytes")} for name, row in files.items()}
     modes = {name: row["stamp"][-1] for name, row in files.items()}
     return {"root": str(root), "sha256": digest({"files": content, "modes": modes}), "files": files,
@@ -119,20 +123,20 @@ def assert_stable(record: dict[str, Any]) -> None:
             raise EngineContractError(f"file changed during the candidate: {path}")
 
 
-def harness_inventory(paths: list[str], source: Path) -> dict[str, Any]:
+def harness_inventory(paths: list[str], source: Path, *, deadline: float | None = None) -> dict[str, Any]:
     """External validators/measurement inputs remain outside patchable source."""
     files: dict[str, Any] = {}
     for raw in paths:
         path = Path(raw).resolve(strict=True)
         if path.is_relative_to(source):
             raise EngineContractError(f"harness input is inside mutable source: {path}")
-        files[str(path)] = file_record(path)
+        files[raw] = file_record(Path(raw), deadline=deadline)
     return {"files": files, "sha256": digest({p: row["sha256"] for p, row in files.items()})}
 
 
 def assert_harness_stable(record: dict[str, Any]) -> None:
     for raw, row in record["files"].items():
-        if stamp(Path(raw)) != row["stamp"]:
+        if str(Path(raw).resolve()) != row["resolved_path"] or stamp(Path(raw)) != row["stamp"]:
             raise EngineContractError(f"external harness changed: {raw}")
 
 
@@ -148,14 +152,14 @@ def seal_inputs(session: Path, contract_hash: str, model: dict[str, Any], harnes
             raise EngineContractError("original model or external harness changed; start a new campaign") from None
 
 
-def runtime_inventory(build: Path, names: list[str]) -> dict[str, Any]:
+def runtime_inventory(build: Path, names: list[str], *, deadline: float | None = None) -> dict[str, Any]:
     """Require every declared executable/library in this freshly built candidate."""
     for name in names:
         path = build / relative_path(name, "runtime file")
         if not path.resolve().is_relative_to(build.resolve()) or not path.is_file():
             raise EngineContractError(f"missing or escaping runtime file: {name}")
     # Include auxiliary libraries/configuration too, not just the named executable.
-    return inventory(build)
+    return inventory(build, deadline=deadline)
 
 
 def load_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str) -> dict[str, Any]:

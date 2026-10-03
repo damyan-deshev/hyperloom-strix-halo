@@ -39,6 +39,7 @@ class IntegrateAttempt:
     setup_result: dict[str, Any] = field(default_factory=dict)
     switch_manifest: list[dict[str, Any]] = field(default_factory=list)
     pending: dict[str, Any] = field(default_factory=dict)
+    engine_receipt: dict[str, Any] = field(default_factory=dict)
 
     @property
     def attempt_venv_root(self) -> str:

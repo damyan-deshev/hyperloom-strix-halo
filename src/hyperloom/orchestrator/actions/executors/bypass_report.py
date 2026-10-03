@@ -120,6 +120,7 @@ def build_report(
             "precision_locked",
             "engine_candidate",
             "engine_reference",
+            "engine_profile",
         ):
             if raw.get(key) is not None:
                 report[key] = raw[key]

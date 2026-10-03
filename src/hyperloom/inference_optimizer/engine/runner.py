@@ -17,7 +17,7 @@ from hyperloom.common.env_safety import build_benchmark_env
 
 from . import artifacts
 from .contract import (
-    CONTRACT_ENV, STAGES, EngineContractError, digest, load_contract, qualify_measurement, read_json, reference_evidence,
+    CONTRACT_ENV, STAGES, EngineContractError, digest, load_contract, number, qualify_measurement, read_json, reference_evidence,
 )
 from .process import run_stage
 
@@ -40,6 +40,7 @@ def _substitutions(contract_path: Path, source: Path, model: Path, candidate: Pa
     return {"contract": str(contract_path), "source": str(source), "model": str(model),
             "candidate": str(candidate), "candidate_id": candidate.name,
             "build": str(candidate / "build"), "derived": str(candidate / "derived"),
+            "profile_dir": str(candidate / "profile"),
             "validation": str(candidate / "validation.json"), "result": str(candidate / "measurement.json")}
 
 
@@ -51,14 +52,14 @@ def _stage_env(base: dict[str, str], substitutions: dict[str, str]) -> dict[str,
     return build_benchmark_env({}, base, scoped)
 
 
-def _inputs(contract: dict[str, Any], source: Path, model: Path, session: Path) -> dict[str, Any]:
-    origin = artifacts.inventory(source, source=True)
+def _inputs(contract: dict[str, Any], source: Path, model: Path, session: Path, deadline: float) -> dict[str, Any]:
+    origin = artifacts.inventory(source, source=True, deadline=deadline)
     if not origin["files"]:
         raise EngineContractError("source tree contains no files")
-    model_record = artifacts.inventory(model, allow_external_links=True)
+    model_record = artifacts.inventory(model, allow_external_links=True, deadline=deadline)
     if not model_record["files"]:
         raise EngineContractError("original model contains no files")
-    harness = artifacts.harness_inventory(contract["harness_files"], source)
+    harness = artifacts.harness_inventory(contract["harness_files"], source, deadline=deadline)
     artifacts.seal_inputs(session, digest(contract), model_record, harness)
     return {"source": origin, "model": model_record, "harness": harness}
 
@@ -72,16 +73,26 @@ def _stable_inputs(inputs: dict[str, Any]) -> None:
 def _run(contract_path: Path, contract: dict[str, Any], *, source: Path, model: Path, candidate: Path,
          env: dict[str, str], deadline: float) -> dict[str, Any]:
     substitutions = _substitutions(contract_path, source, model, candidate)
-    for name in ("build", "derived"):
+    profiling = env.get("PROFILE", "").strip().lower() in ("1", "true", "yes")
+    requested_profile = env.get("ENGINE_PROFILE_DIR") or env.get("SGLANG_TORCH_PROFILER_DIR")
+    if profiling and requested_profile:
+        profile_dir = Path(requested_profile).resolve()
+        if profile_dir.is_relative_to(source) or profile_dir.is_relative_to(model):
+            raise EngineContractError("profile output must be outside source and original model")
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        substitutions["profile_dir"] = str(profile_dir)
+    for name in ("build", "derived", "profile"):
         (candidate / name).mkdir()
-    inputs = _inputs(contract, source, model, contract_path.parent)
+    artifacts.write_json(candidate / "stages.json", {"stage": "fingerprint", "status": "running"})
+    inputs = _inputs(contract, source, model, contract_path.parent, deadline)
     environment = _stage_env(env, substitutions)
     stages = []
     runtime: dict[str, Any] = {}
     derived: dict[str, Any] = {}
     validated_file: dict[str, Any] = {}
+    measured_file: dict[str, Any] = {}
     for stage in STAGES:
-        if stage not in contract["commands"]:
+        if stage not in contract["commands"] or (stage == "profile" and not profiling):
             continue
         if load_contract(contract_path) != contract:
             raise EngineContractError("sealed contract changed during candidate execution")
@@ -90,14 +101,16 @@ def _run(contract_path: Path, contract: dict[str, Any], *, source: Path, model: 
                                 env=environment, source=source, candidate=candidate, deadline=deadline))
         artifacts.write_json(candidate / "stages.json", {"stages": stages})
         if stage == "build":
-            runtime = artifacts.runtime_inventory(candidate / "build", contract["runtime_files"])
+            runtime = artifacts.runtime_inventory(candidate / "build", contract["runtime_files"], deadline=deadline)
         if stage in ("build", "prepare"):
-            derived = artifacts.inventory(candidate / "derived")
+            derived = artifacts.inventory(candidate / "derived", deadline=deadline)
         if stage == "validate":
             validation = read_json(candidate / "validation.json")
             if validation.get("passed") is not True or validation.get("candidate_id") != candidate.name:
                 raise EngineContractError("external validator did not qualify this candidate identity")
             validated_file = artifacts.file_record(candidate / "validation.json")
+        if stage == "benchmark":
+            measured_file = artifacts.file_record(candidate / "measurement.json")
     _stable_inputs(inputs)
     artifacts.assert_stable(runtime)
     artifacts.assert_stable(derived)
@@ -105,6 +118,8 @@ def _run(contract_path: Path, contract: dict[str, Any], *, source: Path, model: 
         raise EngineContractError("sealed contract changed during candidate execution")
     if artifacts.stamp(candidate / "validation.json") != validated_file["stamp"]:
         raise EngineContractError("benchmark changed the independently written validation result")
+    if artifacts.stamp(candidate / "measurement.json") != measured_file["stamp"]:
+        raise EngineContractError("profile stage changed the independently measured benchmark result")
     if time.monotonic() >= deadline:
         raise EngineContractError("candidate wall budget exhausted during provenance checks")
     measurement = read_json(candidate / "measurement.json")
@@ -115,13 +130,19 @@ def _run(contract_path: Path, contract: dict[str, Any], *, source: Path, model: 
     manifest = {"version": 1, "candidate_id": candidate.name, "state": "qualified", "contract_sha256": digest(contract),
                 "workload_id": contract["workload_id"], **inputs, "runtime": runtime, "derived": derived,
                 "validation": validation, "measurement": measurement, "stages": stages,
-                "objective": objective, "reference": reference_evidence(contract, objective)}
+                "objective": objective, "environment_sha256": digest(environment),
+                "reference": reference_evidence(contract, objective)}
     artifacts.write_json(candidate / "candidate.json", manifest)
     receipt = {"manifest_path": str(candidate / "candidate.json"),
                "sha256": artifacts.file_hash(candidate / "candidate.json"), "candidate_id": candidate.name}
     return {**measurement, "framework": "custom", "workload_kind": "scriptable", "output_throughput": objective,
             "quality_gate": {"passed": True, "external_validation": True, "fixed_constraints": True},
-            "engine_candidate": receipt, "engine_reference": manifest["reference"]}
+            "engine_candidate": receipt, "engine_reference": manifest["reference"],
+            "engine_profile": {"requested": profiling, "configured": "profile" in contract["commands"],
+                               "command_succeeded": profiling and "profile" in contract["commands"],
+                               "output_present": profiling and "profile" in contract["commands"]
+                               and any(p.is_file() for p in Path(substitutions["profile_dir"]).rglob("*")),
+                               "directory": substitutions["profile_dir"]}}
 
 
 def run_candidate(*, contract_path: Path, source: Path, model: Path, workspace: Path,
@@ -138,7 +159,7 @@ def run_candidate(*, contract_path: Path, source: Path, model: Path, workspace: 
     artifacts.write_json(output, {"framework": "custom", "status": "running", "quality_gate": {"passed": False}})
     candidate = workspace / "engine_candidates" / uuid.uuid4().hex
     candidate.mkdir(parents=True)
-    deadline = time.monotonic() + timeout_s
+    deadline = time.monotonic() + number(timeout_s, "timeout_s", positive=True)
     try:
         result = _run(contract_path, contract, source=source, model=model, candidate=candidate,
                       env=env if env is not None else dict(os.environ), deadline=deadline)

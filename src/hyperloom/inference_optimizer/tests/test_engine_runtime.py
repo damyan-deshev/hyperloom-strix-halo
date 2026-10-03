@@ -207,3 +207,46 @@ def test_existing_bypass_path_dispatches_the_sealed_contract(toy, monkeypatch):
                               workspace=toy["workspace"], timeout_s=20)
     assert (rc, error) == (0, None)
     assert result(toy)["quality_gate"]["passed"] is True
+
+
+def test_optional_native_profile_is_separate_from_benchmark(toy):
+    # A fake trace fixture proves dispatch/output placement, not profiler support.
+    toy["contract"]["commands"]["profile"] = {
+        "argv": [sys.executable, "-c", 'import os,pathlib; (pathlib.Path(os.environ["ENGINE_PROFILE_DIR"])/"trace.json").write_text("{}")'],
+        "timeout_s": 5,
+    }
+    write_json(toy["contract_path"], toy["contract"])
+    assert execute(toy)[0] == 0
+    assert result(toy)["engine_profile"]["output_present"] is False
+    assert execute(toy, PROFILE="1")[0] == 0
+    raw = result(toy)
+    assert raw["output_throughput"] == 10
+    assert raw["engine_profile"]["output_present"] is True
+    assert (Path(raw["engine_profile"]["directory"]) / "trace.json").is_file()
+
+
+def test_contract_can_report_profile_unavailable_without_inventing_trace(toy):
+    assert execute(toy, PROFILE="1")[0] == 0
+    assert result(toy)["engine_profile"] == {
+        "requested": True, "configured": False, "command_succeeded": False, "output_present": False,
+        "directory": result(toy)["engine_profile"]["directory"],
+    }
+
+
+def test_profile_cannot_rewrite_the_benchmark_measurement(toy):
+    toy["contract"]["commands"]["profile"] = {
+        "argv": [sys.executable, "-c", 'import os,pathlib; pathlib.Path(os.environ["ENGINE_RESULT"]).write_text("{}")'],
+        "timeout_s": 5,
+    }
+    write_json(toy["contract_path"], toy["contract"])
+    rc, error = execute(toy, PROFILE="1")
+    assert rc != 0 and "profile stage changed" in error
+    assert result(toy)["quality_gate"]["passed"] is False
+
+
+def test_profile_success_without_output_does_not_claim_trace_collection(toy):
+    toy["contract"]["commands"]["profile"] = {"argv": [sys.executable, "-c", "pass"], "timeout_s": 5}
+    write_json(toy["contract_path"], toy["contract"])
+    assert execute(toy, PROFILE="1")[0] == 0
+    assert result(toy)["engine_profile"]["command_succeeded"] is True
+    assert result(toy)["engine_profile"]["output_present"] is False

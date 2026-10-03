@@ -137,6 +137,7 @@ STOP_REASON_VOCAB: frozenset[str] = frozenset(
         # INFRASTRUCTURE_STOP_REASONS -- the host is healthy and a person has to
         # settle the tree, which reads as a failure rather than an abort.
         PATCH_RECOVERY_INCOMPLETE_STOP_REASON,
+        "engine_artifact_settlement_incomplete",
     }
 )
 

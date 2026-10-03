@@ -284,8 +284,15 @@ BLOCKED_EXTERNAL_ENV_NAMES: frozenset[str] = (
     )
 )
 
+# A variant is not allowed to switch off or replace the independently owned
+# engine measurement contract, including at subprocess ingress.
+_ENGINE_CONTROL_ENV_NAMES = frozenset({"HYPERLOOM_ENGINE_CONTRACT"})
+BLOCKED_EXTERNAL_ENV_NAMES |= _ENGINE_CONTROL_ENV_NAMES
+
 # Env names a per-variant override may never set.
-BLOCKED_VARIANT_ENV_NAMES: frozenset[str] = BLOCKED_UNTRUSTED_ENV_NAMES | BENCHMARK_SECRET_ENV_NAMES
+BLOCKED_VARIANT_ENV_NAMES: frozenset[str] = (
+    BLOCKED_UNTRUSTED_ENV_NAMES | BENCHMARK_SECRET_ENV_NAMES | _ENGINE_CONTROL_ENV_NAMES
+)
 
 # Credential-shaped name fragments, so an unlisted secret cannot be persisted into a session YAML by name alone.
 _SECRET_NAME_FRAGMENTS: tuple[str, ...] = ("APIKEY", "API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
