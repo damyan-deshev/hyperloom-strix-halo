@@ -268,6 +268,51 @@ async def test_overlapping_edits_are_left_to_a_resolver(repo: Path, patches: Pat
     assert "return x * 4" in (repo / _MODULE).read_text(encoding="utf-8")
 
 
+async def test_a_subscription_only_box_resolves_through_codex_sdk(
+    repo: Path, patches: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ChatGPT Codex login resolves conflicts without an API key."""
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    captured: dict[str, object] = {}
+
+    async def _run_codex_turn(**params: object) -> object:
+        captured.update(params)
+        return SimpleNamespace(
+            text=(
+                "\n\ndef _sweep_flag(name, default):\n"
+                '    return os.environ.get("FORGE_SWEEP_" + name, default) == "1"\n'
+                '\n\n_PAD_ZERO = _sweep_flag("PAD_ZERO", "1")\n'
+                '_TILE_N = _sweep_flag("TILE_N", "0")\n'
+            ),
+            error="",
+        )
+
+    import hyperloom.common.codex_session as codex_session
+
+    monkeypatch.setattr(codex_session, "run_codex_turn", _run_codex_turn)
+    landed = _capture_patch(repo, patches, "stage1", _insert_helpers(_LANE_ONE_HELPERS))
+    incoming = _capture_patch(repo, patches, "stage2", _insert_helpers(_LANE_TWO_SHARED_HELPER))
+    _land(repo, landed)
+
+    outcome = await apply_patch_resolving_conflicts(repo, incoming, landed_patches=[landed], resolver=None)
+
+    assert outcome.applied, outcome.error
+    assert outcome.strategy == STRATEGY_LLM
+    assert captured["model"] == DEFAULT_CODEX_MODEL
+    assert captured["sandbox_mode"] == "read-only"
+    assert (captured["component"], captured["operation"]) == ("forge", "patch_conflict_merge")
+    assert "never a choice between them" in str(captured["developer_instructions"])
+    assert _MODULE in str(captured["prompt"])
+    assert (repo / _MODULE).read_text(encoding="utf-8").count("def _sweep_flag") == 1
+
+
 async def test_an_openai_only_box_resolves_through_codex(
     repo: Path, patches: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

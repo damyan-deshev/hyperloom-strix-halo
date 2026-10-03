@@ -428,14 +428,8 @@ def _codex_resolver() -> ConflictResolver:
         theirs_label: str,
         intent: str,
     ) -> str | None:
-        from hyperloom.common.llm_config import (
-            achat_completion,
-            apply_reasoning_effort,
-            build_http_timeout,
-            get_async_openai_client,
-            resolve_forge_llm_model,
-        )
-        from hyperloom.orchestrator.roles.base import build_chat_messages
+        from hyperloom.common.codex_auth import resolve_codex_auth_mode
+        from hyperloom.common.llm_config import resolve_forge_llm_model
 
         prompt = _resolver_prompt(
             relative_path=relative_path,
@@ -446,6 +440,37 @@ def _codex_resolver() -> ConflictResolver:
             theirs_label=theirs_label,
             intent=intent,
         )
+        if resolve_codex_auth_mode() == "subscription":
+            # Let the official Codex runtime own the ChatGPT login and token
+            # rotation.  The entire conflict is already in the prompt, so this
+            # reviewer needs no write access to the integration checkout.
+            from hyperloom.common.codex_session import run_codex_turn
+
+            result = await run_codex_turn(
+                prompt=prompt,
+                developer_instructions=_RESOLVER_SYSTEM,
+                cwd=Path.cwd(),
+                model=resolve_forge_llm_model("codex"),
+                timeout_sec=_LLM_TIMEOUT_S,
+                sandbox_mode="read-only",
+                component="forge",
+                operation="patch_conflict_merge",
+            )
+            if result.error:
+                raise RuntimeError(result.error)
+            return _strip_code_fence(result.text or "")
+
+        # Preserve the historical OpenAI-compatible gateway path.  It supports
+        # arbitrary OpenAI-shaped endpoints and therefore intentionally stays
+        # separate from the ChatGPT-subscription Codex runtime.
+        from hyperloom.common.llm_config import (
+            achat_completion,
+            apply_reasoning_effort,
+            build_http_timeout,
+            get_async_openai_client,
+        )
+        from hyperloom.orchestrator.roles.base import build_chat_messages
+
         params: dict[str, object] = {
             "model": resolve_forge_llm_model("codex"),
             "messages": build_chat_messages(_RESOLVER_SYSTEM, prompt),
