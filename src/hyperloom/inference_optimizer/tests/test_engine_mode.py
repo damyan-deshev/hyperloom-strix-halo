@@ -148,3 +148,24 @@ async def test_engine_authoring_uses_existing_single_gpu_benchmark_lane(tmp_path
     await pump_until_settled(coord)
     assert list(probe.gpu_ids_by_task.values()) == [[0]]
     assert not await coord.tasks.queued()
+
+
+def test_engine_prompt_has_native_mandate_and_private_runner_not_diffusion_brief(tmp_path):
+    from hyperloom.orchestrator.prompts.specialist_prompt_builder import SpecialistPromptInputs, build_specialist_prompts
+
+    source = tmp_path / "source with spaces"
+    prompt = "\n".join(build_specialist_prompts(SpecialistPromptInputs(
+        task_id="engine-prompt", domain=get_domain("engine_specialist"),
+        framework="custom", engine_contract=engine_contract(),
+        engine_contract_path=str(tmp_path / "session" / "engine_contract.json"),
+        engine_model_path=str(tmp_path / "model"), workspace_path=str(source),
+        allocated_gpu_ids=(0,), bench=True, mode="patch", task_kind="framework_local_explore",
+        baseline_tput=10, current_tput=15,
+    )))
+    assert "whole native inference engine" in prompt
+    assert "hyperloom.inference_optimizer.engine.runner" in prompt
+    assert "15.000 tok/s" in prompt
+    assert "Reference target (advisory only)" in prompt
+    assert "'/" in prompt and "source with spaces'" in prompt
+    assert "Do NOT benchmark" not in prompt
+    assert "native inference engine" in prompt

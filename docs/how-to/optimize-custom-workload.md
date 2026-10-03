@@ -267,3 +267,10 @@ denominator. For the full artifact schema, see
 
 For failures unrelated to this path, see [Troubleshooting
 Hyperloom](../reference/troubleshooting.md).
+
+## Native compiled engines
+
+For an isolated compiled-engine source tree with a fixed external validator,
+see [Optimize a native inference engine](optimize-native-engine.md). Its optional
+`--engine-contract` route supplies fresh builds, candidate-owned prepared weights
+and GPU-capable engine authoring without changing ordinary custom workloads.

@@ -250,3 +250,21 @@ def test_profile_success_without_output_does_not_claim_trace_collection(toy):
     assert execute(toy, PROFILE="1")[0] == 0
     assert result(toy)["engine_profile"]["command_succeeded"] is True
     assert result(toy)["engine_profile"]["output_present"] is False
+
+
+def test_timeout_reaps_a_real_observed_child(toy):
+    from hyperloom.common.proctree import running
+
+    program = (
+        'import os,pathlib,subprocess,sys,time; '
+        'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); '
+        '(pathlib.Path(os.environ["ENGINE_CANDIDATE"])/"child.pid").write_text(str(p.pid)); '
+        'time.sleep(30)'
+    )
+    toy["contract"]["commands"]["build"] = {"argv": [sys.executable, "-c", program], "timeout_s": .6}
+    write_json(toy["contract_path"], toy["contract"])
+    rc, error = execute(toy)
+    assert rc != 0 and "timed out" in error
+    candidates = list((toy["workspace"] / "engine_candidates").iterdir())
+    pid = int((candidates[0] / "child.pid").read_text())
+    assert not running(pid), "timed-out stage left its observed child executing"
