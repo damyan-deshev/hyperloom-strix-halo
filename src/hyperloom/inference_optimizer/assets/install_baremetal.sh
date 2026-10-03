@@ -2417,6 +2417,7 @@ resolve_credentials() {
   local oauth_token dv_oauth_token
   local dv_anthropic_key dv_anthropic_token dv_anthropic_url
   local has_url=0 has_key=0 setup_env_authoritative=0 setup_llm_mode=""
+  local codex_auth_mode="" codex_home="" codex_status="" codex_subscription=0
 
   if [ ! -f "$DOTENV" ] && [ "$CHECK_ONLY" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     if [ -f "$ENV_TEMPLATE" ]; then
@@ -2496,6 +2497,32 @@ resolve_credentials() {
     fi
   fi
 
+  # A ChatGPT-authenticated Codex CLI is a complete OpenAI-side agent
+  # credential. Never read or copy its OAuth tokens: the official CLI owns
+  # CODEX_HOME and rotating refresh state. Explicit subscription mode wins over
+  # any ambient OPENAI_* values; auto mode prefers a complete API-key route,
+  # matching the Python runtime resolver.
+  codex_auth_mode="$(printf '%s' "${HYPERLOOM_CODEX_AUTH_MODE:-auto}" | tr '[:upper:]' '[:lower:]')"
+  codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  if [ "$codex_auth_mode" = "subscription" ] || { [ "$codex_auth_mode" = "auto" ] && [ -z "$dual_secret" ] && [ -f "$codex_home/auth.json" ]; }; then
+    if command -v codex >/dev/null 2>&1; then
+      codex_status="$(codex login status 2>/dev/null || true)"
+    fi
+    if printf '%s' "$codex_status" | grep -Fqi "Logged in using ChatGPT"; then
+      codex_subscription=1
+      export HYPERLOOM_CODEX_AUTH_MODE=subscription
+      unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_CUSTOM_HEADERS
+      dual_url=""; dual_secret=""
+      log "Codex ChatGPT subscription login detected; OPENAI_* API routing disabled for Codex"
+    elif [ "$codex_auth_mode" = "subscription" ]; then
+      if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
+        warn "HYPERLOOM_CODEX_AUTH_MODE=subscription but 'codex login status' did not report a ChatGPT login"
+      else
+        die "Codex subscription mode requested but no working ChatGPT login was found. Install the Codex CLI and run: codex login"
+      fi
+    fi
+  fi
+
   if [ -z "$anthropic_key" ] && [ -z "$anthropic_token" ] && [ -z "$oauth_token" ] && is_interactive; then
     read -rsp "[install-baremetal] Enter Anthropic API key (or leave blank if already configured): " anthropic_key; echo >&2
   fi
@@ -2534,7 +2561,9 @@ resolve_credentials() {
   # The codex backend drives the OpenAI side on its own, which ``llm_config.has_openai_side`` and the CLI's
   # ``_provider_only_mode`` both already accept, so that pair is a complete credential here and not only a rider.
   local has_openai_side=0
-  if [ -n "$dual_url" ] && [ -n "$dual_secret" ]; then
+  if [ "$codex_subscription" -eq 1 ]; then
+    has_openai_side=1
+  elif [ -n "$dual_url" ] && [ -n "$dual_secret" ]; then
     has_openai_side=1
     export OPENAI_BASE_URL="$dual_url"
     export OPENAI_API_KEY="$dual_secret"
@@ -2543,7 +2572,7 @@ resolve_credentials() {
     if [ "$CHECK_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
       warn "LLM credentials not fully resolved (continuing: --check-only / --dry-run)"
     else
-      die "no usable LLM endpoint: for the claude backend configure ANTHROPIC_BASE_URL + ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN, or a Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN); for the codex backend configure OPENAI_BASE_URL + OPENAI_API_KEY. A dual-protocol gateway serves both sides from one host and sets all four."
+      die "no usable LLM endpoint: configure Anthropic credentials/subscription, OpenAI gateway credentials, or log the official Codex CLI into ChatGPT with 'codex login'."
     fi
   fi
 
@@ -2575,7 +2604,14 @@ resolve_credentials() {
     else
       remove_dotenv_var CLAUDE_CODE_OAUTH_TOKEN
     fi
-    if [ "$DUAL_PROTOCOL_GATEWAY" -eq 1 ] || [ "$has_openai_side" -eq 1 ]; then
+    if [ "$codex_subscription" -eq 1 ]; then
+      upsert_dotenv_var HYPERLOOM_CODEX_AUTH_MODE subscription
+      remove_dotenv_var OPENAI_API_KEY
+      remove_dotenv_var OPENAI_BASE_URL
+      remove_dotenv_var OPENAI_CUSTOM_HEADERS
+      [ -n "${CODEX_MODEL:-}" ] && upsert_dotenv_var CODEX_MODEL "$CODEX_MODEL"
+    elif [ "$DUAL_PROTOCOL_GATEWAY" -eq 1 ] || [ "$has_openai_side" -eq 1 ]; then
+      remove_dotenv_var HYPERLOOM_CODEX_AUTH_MODE
       [ -n "${OPENAI_BASE_URL:-}" ] && upsert_dotenv_var OPENAI_BASE_URL "$OPENAI_BASE_URL"
       [ -n "${OPENAI_API_KEY:-}" ] && upsert_dotenv_var OPENAI_API_KEY "$OPENAI_API_KEY"
       [ -n "${CLAUDE_MODEL:-}" ] && upsert_dotenv_var CLAUDE_MODEL "$CLAUDE_MODEL"

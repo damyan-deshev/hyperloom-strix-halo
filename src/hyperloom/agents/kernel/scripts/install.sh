@@ -467,7 +467,12 @@ verify_die() {
 # Reject one provider's base URL paired with only the other provider's key.
 # DeepSeek serves its own Anthropic-compatible endpoint, so its key counts as one.
 preflight_reject_cross_provider() {
-  local a_key a_endpoint conflict=""
+  local a_key a_endpoint conflict="" codex_mode codex_home
+  codex_mode="$(printf '%s' "${HYPERLOOM_CODEX_AUTH_MODE:-auto}" | tr '[:upper:]' '[:lower:]')"
+  codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  if [ "$codex_mode" = "subscription" ] || { [ "$codex_mode" = "auto" ] && [ -z "${OPENAI_API_KEY:-}" ] && [ -f "$codex_home/auth.json" ]; }; then
+    return 0
+  fi
   a_key="${ANTHROPIC_API_KEY:-${ANTHROPIC_AUTH_TOKEN:-${CLAUDE_CODE_OAUTH_TOKEN:-}}}"
   a_endpoint="${ANTHROPIC_BASE_URL:-}"
   # A subscription token only validates against Anthropic itself, so it implies
@@ -503,6 +508,7 @@ EOF
 preflight_validate_credentials() {
   local missing=()
   local has_anthropic=0 has_openai=0
+  local codex_mode codex_home codex_status=""
   # Each side needs its own base URL and key; an unset side is fine.
   { [ -n "${ANTHROPIC_BASE_URL:-}" ] &&
     { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; }; } &&
@@ -510,12 +516,25 @@ preflight_validate_credentials() {
   # A subscription token carries its own endpoint, so it is self-consistent alone.
   [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && has_anthropic=1
   { [ -n "${OPENAI_BASE_URL:-}" ] && [ -n "${OPENAI_API_KEY:-}" ]; } && has_openai=1
+  codex_mode="$(printf '%s' "${HYPERLOOM_CODEX_AUTH_MODE:-auto}" | tr '[:upper:]' '[:lower:]')"
+  codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  if [ "$codex_mode" = "subscription" ] || { [ "$codex_mode" = "auto" ] && [ -z "${OPENAI_API_KEY:-}" ] && [ -f "$codex_home/auth.json" ]; }; then
+    if command -v codex >/dev/null 2>&1; then
+      codex_status="$(codex login status 2>/dev/null || true)"
+    fi
+    if printf '%s' "$codex_status" | grep -Fqi "Logged in using ChatGPT"; then
+      has_openai=1
+      log "credentials preflight: Codex ChatGPT subscription login present"
+    elif [ "$codex_mode" = "subscription" ]; then
+      missing+=("a working Codex ChatGPT login (run: codex login)")
+    fi
+  fi
   preflight_reject_cross_provider || return 1
   if [ "$has_anthropic" -eq 1 ] || [ "$has_openai" -eq 1 ]; then
     log "credentials preflight: at least one self-consistent provider side present"
     return 0
   fi
-  missing+=("a self-consistent provider side: ANTHROPIC_BASE_URL + ANTHROPIC_API_KEY (DeepSeek may omit the URL), or OPENAI_BASE_URL + OPENAI_API_KEY")
+  missing+=("a self-consistent provider side: Anthropic credentials, OpenAI gateway credentials, or a Codex ChatGPT subscription login")
   local env_file_status
   if [ -f "$REPO_ROOT/.env" ]; then
     env_file_status="present"

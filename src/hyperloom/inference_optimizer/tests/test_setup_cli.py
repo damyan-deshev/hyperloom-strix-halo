@@ -420,6 +420,7 @@ _CLEAN_PROVIDER_ENV = [
     "unset CLAUDE_CODE_OAUTH_TOKEN",
     "unset CLAUDE_MODEL CODEX_MODEL GEAK_CLAUDE_MODEL",
     "unset DEEPSEEK_API_KEY DEEPSEEK_BASE_URL DEEPSEEK_MODEL",
+    "unset HYPERLOOM_CODEX_AUTH_MODE CODEX_HOME",
 ]
 
 
@@ -661,6 +662,104 @@ def test_shell_shim_matches_python_deepseek_compat_env(tmp_path: Path, case: str
     # The documented exception, asserted rather than assumed: no installer may start writing the bearer spelling
     # without this test being updated.
     assert from_shell.get("ANTHROPIC_AUTH_TOKEN", "") == env.get("ANTHROPIC_AUTH_TOKEN", "")
+
+
+def _fake_codex_chatgpt_login(tmp_path: Path) -> tuple[Path, Path]:
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir(exist_ok=True)
+    (codex_home / "auth.json").write_text("{}", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    codex = bindir / "codex"
+    codex.write_text("#!/usr/bin/env bash\necho 'Logged in using ChatGPT'\n", encoding="utf-8")
+    codex.chmod(0o755)
+    return codex_home, bindir
+
+
+def test_install_preflights_accept_codex_chatgpt_subscription(tmp_path: Path):
+    """Both install layers accept the official Codex CLI login without API credentials."""
+    codex_home, bindir = _fake_codex_chatgpt_login(tmp_path)
+    script_paths = [
+        (
+            "install",
+            Path(setup.__file__).resolve().parent / "assets" / "install.sh",
+            ["preflight_load_dotenv() { :; }", "normalize_legacy_deepseek_env() { :; }"],
+        ),
+        (
+            "kernel",
+            Path(setup.__file__).resolve().parents[1] / "agents" / "kernel" / "scripts" / "install.sh",
+            [],
+        ),
+    ]
+    for name, script_path, stubs in script_paths:
+        script_text = script_path.read_text(encoding="utf-8")
+        start = script_text.index("preflight_reject_cross_provider() {")
+        end = script_text.index(
+            "\npreflight_validate_credentials", script_text.index("preflight_validate_credentials() {")
+        )
+        runner = tmp_path / f"{name}-codex-subscription-preflight.sh"
+        runner.write_text(
+            "\n".join(
+                [
+                    "#!/usr/bin/env bash",
+                    "set -euo pipefail",
+                    *_CLEAN_PROVIDER_ENV,
+                    f"REPO_ROOT={tmp_path}",
+                    "CHECK_ONLY=0",
+                    "DRY_RUN=0",
+                    f"HOME={tmp_path}",
+                    f"CODEX_HOME={codex_home}",
+                    "HYPERLOOM_CODEX_AUTH_MODE=subscription",
+                    f"PATH={bindir}:$PATH",
+                    "log() { :; }",
+                    "warn() { :; }",
+                    'die() { echo "$*" >&2; exit 99; }',
+                    *stubs,
+                    script_text[start:end],
+                    "preflight_validate_credentials",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["bash", str(runner)], check=True)
+
+
+def test_baremetal_setup_accepts_and_persists_codex_subscription(tmp_path: Path):
+    """Bare-metal setup records the auth policy, never the Codex OAuth tokens or an API route."""
+    codex_home, bindir = _fake_codex_chatgpt_login(tmp_path)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("HYPERLOOM_RUN_MODE=baremetal\n", encoding="utf-8")
+    runner = tmp_path / "baremetal-codex-subscription.sh"
+    runner.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                *_CLEAN_PROVIDER_ENV,
+                f"DOTENV={dotenv}",
+                "CHECK_ONLY=0",
+                "DRY_RUN=0",
+                f"HOME={tmp_path}",
+                f"CODEX_HOME={codex_home}",
+                "HYPERLOOM_CODEX_AUTH_MODE=subscription",
+                f"PATH={bindir}:$PATH",
+                "log() { :; }",
+                "warn() { :; }",
+                'die() { echo "$*" >&2; exit 99; }',
+                "is_interactive() { return 1; }",
+                _baremetal_credential_functions(),
+                "resolve_credentials",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["bash", str(runner)], check=True)
+    text = dotenv.read_text(encoding="utf-8")
+    assert "HYPERLOOM_CODEX_AUTH_MODE=subscription" in text
+    assert "OPENAI_API_KEY=" not in text
+    assert "OPENAI_BASE_URL=" not in text
 
 
 def test_install_preflights_accept_dual_protocol_gateway(tmp_path: Path):

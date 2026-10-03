@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from hyperloom.common import provenance
+from hyperloom.common.codex_auth import codex_subscription_state_present, resolve_codex_auth_mode
 from hyperloom.common.env import is_truthy
 from hyperloom.common.env_safety import (
     filter_untrusted_env_mapping,
@@ -118,6 +119,14 @@ def _provider_only_mode() -> str:
         or os.environ.get("DEEPSEEK_BASE_URL")
     )
     has_openai = bool(os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_KEY"))
+    if not has_openai:
+        try:
+            has_openai = (
+                resolve_codex_auth_mode(env=os.environ) == "subscription"
+                and codex_subscription_state_present(os.environ)
+            )
+        except ValueError:
+            has_openai = False
     if has_anthropic and not has_openai:
         return "anthropic"
     if has_openai and not has_anthropic:

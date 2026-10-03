@@ -1549,6 +1549,19 @@ def test_provider_only_mode_reads_a_subscription_token_as_anthropic_only(monkeyp
     assert cli_preflight._provider_only_mode() == ""
 
 
+def test_provider_only_mode_reads_a_codex_subscription_as_openai_only(monkeypatch, tmp_path):
+    """A normal Codex login is a provider side even with no API key or base URL."""
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    assert cli_preflight._provider_only_mode() == "openai"
+
+
 def test_claude_config_json_is_left_alone_in_subscription_mode(monkeypatch, tmp_path, capsys):
     """customApiUrl would point the CLI away from the only endpoint that accepts the token, so subscription mode must not touch the operator's config."""
     monkeypatch.setenv("HOME", str(tmp_path))
