@@ -128,6 +128,8 @@ class CodexBackend:
         )
     )
     env: dict[str, str] | None = None
+    auth_mode: str = ""
+    reasoning_effort: str = ""
     # Bounded transient-failure retry/backoff, on the same INFERENCE_OPTIMIZER_LLM_RETRY_* knobs the Claude path
     # reads.
     retry_policy: RetryPolicy = field(default_factory=RetryPolicy.from_env)
@@ -275,6 +277,8 @@ class CodexBackend:
                 sandbox_mode=self.sandbox_mode,
                 codex_bin=self.codex_bin,
                 env=self.env,
+                auth_mode=self.auth_mode,
+                reasoning_effort=self.reasoning_effort,
                 component="orchestration",
                 operation="orchestrate_turn",
             )

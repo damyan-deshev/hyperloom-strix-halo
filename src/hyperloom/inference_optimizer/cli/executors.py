@@ -150,6 +150,12 @@ def _build_specialist_executor(
             "claude_executable": claude_bin or "claude",
             "codex_executable": codex_bin,
             "model": selected_model,
+            "codex_auth_mode": str(getattr(args, "codex_auth", "") or ""),
+            "reasoning_effort": str(
+                getattr(args, "specialist_reasoning_effort", None)
+                or getattr(args, "codex_reasoning_effort", None)
+                or ""
+            ),
             "framework_source_roots": framework_source_roots,
             "mcp_config_path": mcp_config_path,
         }
@@ -181,6 +187,12 @@ def _build_specialist_executor(
                     cwd=runtime_root,
                     writable_roots=(runtime_root,),
                     call_timeout_s=per_turn_max_seconds,
+                    auth_mode=str(getattr(args, "codex_auth", "") or ""),
+                    reasoning_effort=str(
+                        getattr(args, "specialist_reasoning_effort", None)
+                        or getattr(args, "codex_reasoning_effort", None)
+                        or ""
+                    ),
                 )
             from hyperloom.orchestrator.roles.agent_role import SPECIALIST_INTENTS
 

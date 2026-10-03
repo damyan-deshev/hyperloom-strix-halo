@@ -76,6 +76,8 @@ class CodexAgentBackend:
         )
     )
     env: dict[str, str] | None = None
+    auth_mode: str = ""
+    reasoning_effort: str = ""
     name: str = "codex-agent"
     calls: list[dict[str, Any]] = field(default_factory=list)
 
@@ -131,6 +133,8 @@ class CodexAgentBackend:
                 sandbox_mode=resolved_sandbox,
                 codex_bin=self.codex_bin,
                 env=self.env,
+                auth_mode=self.auth_mode,
+                reasoning_effort=self.reasoning_effort,
                 component="specialist",
                 operation="run_agent",
             )

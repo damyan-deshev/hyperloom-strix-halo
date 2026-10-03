@@ -1510,3 +1510,45 @@ def test_specialist_model_help_describes_generic_selected_backend_override() -> 
     subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
     help_text = " ".join(subparsers.choices["optimize"].format_help().split())
     assert "selected specialist backend" in help_text
+
+
+def test_subscription_codex_argv_keeps_auth_out_of_task_config_and_sets_reasoning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Subscription specialists use the official login and argv-only task config."""
+    _pin_provider_env(monkeypatch, {})
+    codex_home = tmp_path / "operator-codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("opaque", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    monkeypatch.setattr(sp, "_validate_codex_subscription_login", lambda *_a, **_k: None)
+
+    cmd = _build_cmd(
+        tmp_path,
+        codex_executable="/usr/bin/codex",
+        codex_auth_mode="subscription",
+        reasoning_effort="max",
+        model="gpt-5.6-sol",
+    )
+    overrides = [cmd[i + 1] for i, value in enumerate(cmd[:-1]) if value == "-c"]
+    assert not any(value.startswith("model_provider=") for value in overrides)
+    assert 'model_reasoning_effort="max"' in overrides
+    assert any(value.startswith("developer_instructions=") for value in overrides)
+    assert not (tmp_path / "workspace" / ".codex" / "config.toml").exists()
+    assert (codex_home / "auth.json").read_text(encoding="utf-8") == "opaque"
+
+
+def test_subscription_login_probe_requires_chatgpt_status(tmp_path: Path) -> None:
+    codex = _write_executable(
+        tmp_path / "codex",
+        "#!/bin/sh\nif [ \"$1 $2\" = \"login status\" ]; then echo 'Logged in using ChatGPT'; exit 0; fi\nexit 9\n",
+    )
+    sp._validate_codex_subscription_login(str(codex), env={"PATH": "/usr/bin:/bin"})
+
+
+def test_subscription_login_probe_rejects_missing_login(tmp_path: Path) -> None:
+    codex = _write_executable(tmp_path / "codex", "#!/bin/sh\necho 'Not logged in' >&2\nexit 1\n")
+    with pytest.raises(SpecialistAgentUnavailableError, match="codex login"):
+        sp._validate_codex_subscription_login(str(codex), env={"PATH": "/usr/bin:/bin"})

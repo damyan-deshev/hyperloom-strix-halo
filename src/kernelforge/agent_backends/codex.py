@@ -20,12 +20,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from hyperloom.common.llm_config import DEFAULT_CODEX_MODEL
-from hyperloom.common.reasoning_effort import (
-    DEFAULT_REASONING_EFFORT,
-    REASONING_EFFORT_LEVELS,
-    gateway_reasoning_effort,
+from hyperloom.common.codex_auth import (
+    codex_subscription_state_present,
+    resolve_codex_auth_mode,
+    resolve_codex_reasoning_effort as resolve_common_codex_reasoning_effort,
+    scrub_codex_subscription_env,
 )
+from hyperloom.common.llm_config import DEFAULT_CODEX_MODEL
+from hyperloom.common.reasoning_effort import DEFAULT_REASONING_EFFORT, REASONING_EFFORT_LEVELS
 from kernelforge.agent_backends.base import (
     AgentCapabilities,
     AgentProviderError,
@@ -118,24 +120,21 @@ def resolve_codex_model(explicit: str = "") -> str:
     return model
 
 
-def resolve_codex_reasoning_effort(explicit: str = "") -> str:
-    """Settle the effort a Codex session runs at, refusing anything off-ladder.
+def resolve_codex_reasoning_effort(explicit: str = "", *, auth_mode: str = "") -> str:
+    """Settle Codex effort for the active auth transport.
 
-    ``max`` is a level of the shared vocabulary that this protocol cannot be
-    told by name, so it arrives here as ``xhigh`` -- the deepest the gateway
-    has. The projection is shared rather than local to this backend, so the
-    same ``max`` reaching Hyperloom's own chat.completions is projected too.
-
-    Anything off the ladder is refused loudly, before the run starts: an
-    unrecognized effort would otherwise travel into the run and come back a 400
-    mid-campaign, hours after a typo nobody had a reason to look at.
+    Gateway mode preserves the historical ``max -> xhigh`` compatibility
+    projection.  The official subscription runtime receives native ``max`` and
+    performs model-specific clamping itself.
     """
-    effort = gateway_reasoning_effort(explicit or DEFAULT_REASONING_EFFORT)
-    if not effort:
+    try:
+        return resolve_common_codex_reasoning_effort(
+            explicit or DEFAULT_REASONING_EFFORT, auth_mode=auth_mode or None
+        )
+    except ValueError as exc:
         raise CodexExecutionError(
             f"unsupported Codex reasoning effort: {explicit!r}; expected one of {', '.join(REASONING_EFFORT_LEVELS)}"
-        )
-    return effort
+        ) from exc
 
 
 def resolve_codex_gateway() -> LlmGateway:
@@ -401,27 +400,42 @@ class CodexBackend:
         self._codex_home_owner: Any = None
         self._codex_home = ""
 
+    def _auth_mode(self) -> str:
+        """Return the shared Codex auth route for this Forge runtime."""
+        explicit = str(self.runtime.options.get("auth_mode", "") or "").strip()
+        try:
+            return resolve_codex_auth_mode(explicit or None)
+        except ValueError as exc:
+            raise CodexUnavailableError(str(exc)) from exc
+
+    def _private_config_root(self) -> Path:
+        """Task-private config storage that never aliases subscription CODEX_HOME."""
+        configured = str(self.runtime.options.get("home", "")).strip()
+        if configured and self._auth_mode() == "gateway":
+            root = Path(configured).expanduser().resolve()
+            root.mkdir(parents=True, exist_ok=True)
+            return root
+        if not self._codex_home:
+            root = Path.home() / ".cache" / "kernelforge" / "codex_home"
+            root.mkdir(parents=True, exist_ok=True)
+            self._codex_home_owner = tempfile.TemporaryDirectory(prefix="run-", dir=root)
+            self._codex_home = self._codex_home_owner.name
+        path = Path(self._codex_home)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def _child_environment(
         self,
         base: dict[str, str] | None = None,
     ) -> dict[str, str]:
         """Build an isolated Codex environment outside the system temp tree."""
         env = dict(base) if base is not None else os.environ.copy()
-        configured = str(self.runtime.options.get("home", "")).strip()
-        if configured:
-            codex_home = Path(configured).expanduser().resolve()
+        if self._auth_mode() == "subscription":
+            env = scrub_codex_subscription_env(env)
+            # Leave CODEX_HOME untouched when the operator set it; when absent the
+            # official runtime resolves its normal ~/.codex home itself.
         else:
-            if not self._codex_home:
-                root = Path.home() / ".cache" / "kernelforge" / "codex_home"
-                root.mkdir(parents=True, exist_ok=True)
-                self._codex_home_owner = tempfile.TemporaryDirectory(
-                    prefix="run-",
-                    dir=root,
-                )
-                self._codex_home = self._codex_home_owner.name
-            codex_home = Path(self._codex_home)
-        codex_home.mkdir(parents=True, exist_ok=True)
-        env["CODEX_HOME"] = str(codex_home)
+            env["CODEX_HOME"] = str(self._private_config_root())
         # These outrank -C and cwd, so a caller that set them to reach one repository would answer every git command
         # the session runs anywhere.
         env.pop("GIT_DIR", None)
@@ -441,7 +455,13 @@ class CodexBackend:
         sdk = _load_codex_sdk()
         if self.codex_bin and (not Path(self.codex_bin).is_file() or not os.access(self.codex_bin, os.X_OK)):
             raise CodexUnavailableError(f"Codex SDK runtime is not executable: {self.codex_bin}")
-        _provider_overrides(self._effective_gateway())
+        auth_mode = self._auth_mode()
+        if auth_mode == "gateway":
+            _provider_overrides(self._effective_gateway())
+        elif not codex_subscription_state_present():
+            raise CodexUnavailableError(
+                "Codex subscription mode requires an existing official CLI login; run `codex login` first"
+            )
         if self.codex_bin:
             try:
                 version = subprocess.run(
@@ -483,8 +503,7 @@ class CodexBackend:
         raw_roles = spec.subagents
         if not raw_roles:
             return []
-        codex_home = Path(self._child_environment()["CODEX_HOME"])
-        roles_dir = codex_home / "forge-agent-roles"
+        roles_dir = self._private_config_root() / "forge-agent-roles"
         roles_dir.mkdir(parents=True, exist_ok=True)
         overrides = ["features.multi_agent=true"]
         for role_name, role in raw_roles.items():
@@ -494,7 +513,7 @@ class CodexBackend:
             instructions = role.instructions
             role_model = resolve_codex_model(role.model or spec.model)
             effort = role.reasoning_effort or spec.reasoning_effort
-            effort = resolve_codex_reasoning_effort(effort)
+            effort = resolve_codex_reasoning_effort(effort, auth_mode=self._auth_mode())
             # Derive confinement only from the role. Parent bypass removes OS isolation, but roles have no tool
             # allowlist, so inheriting it here could silently give a read-only reviewer write access.
             sandbox_mode = "workspace-write" if role.writable else "read-only"
@@ -573,10 +592,9 @@ class CodexBackend:
 
     def _config_overrides(self, spec: AgentRunSpec | None) -> tuple[str, ...]:
         """Collect process-wide SDK app-server configuration overrides."""
-        overrides = [
-            "features.memories=false",
-            *_provider_overrides(self._effective_gateway()),
-        ]
+        overrides = ["features.memories=false"]
+        if self._auth_mode() == "gateway":
+            overrides.extend(_provider_overrides(self._effective_gateway()))
         if spec is not None:
             overrides.extend(self._agent_role_overrides(spec))
             overrides.extend(self._mcp_server_overrides(spec))
@@ -590,11 +608,14 @@ class CodexBackend:
         child_env: dict[str, str],
     ) -> Any:
         """Build one isolated Codex SDK app-server configuration."""
+        merged_env = {**child_env, **(spec.env if spec is not None else {})}
+        if self._auth_mode() == "subscription":
+            merged_env = scrub_codex_subscription_env(merged_env)
         return sdk.CodexConfig(
             codex_bin=self.codex_bin or None,
             config_overrides=self._config_overrides(spec),
             cwd=spec.cwd if spec is not None else None,
-            env={**child_env, **(spec.env if spec is not None else {})},
+            env=merged_env,
             client_name="kernel_forge",
             client_title="KernelForge",
         )
@@ -605,14 +626,16 @@ class CodexBackend:
         spec: AgentRunSpec,
     ) -> dict[str, Any]:
         """Build SDK options for one new thread."""
-        return {
+        options = {
             "approval_mode": sdk.ApprovalMode.deny_all,
             "cwd": spec.cwd,
             "developer_instructions": _codex_instructions(spec),
             "model": resolve_codex_model(spec.model),
-            "model_provider": "forge",
             "sandbox": self._sdk_sandbox(sdk, spec),
         }
+        if self._auth_mode() == "gateway":
+            options["model_provider"] = "forge"
+        return options
 
     def _turn_options(
         self,
@@ -623,7 +646,7 @@ class CodexBackend:
         return {
             "approval_mode": sdk.ApprovalMode.deny_all,
             "cwd": spec.cwd,
-            "effort": resolve_codex_reasoning_effort(spec.reasoning_effort),
+            "effort": resolve_codex_reasoning_effort(spec.reasoning_effort, auth_mode=self._auth_mode()),
             "model": resolve_codex_model(spec.model),
             "sandbox": self._sdk_sandbox(sdk, spec),
         }

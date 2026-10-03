@@ -38,6 +38,11 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
+from hyperloom.common.codex_auth import (
+    resolve_codex_auth_mode,
+    resolve_codex_reasoning_effort,
+    scrub_codex_subscription_env,
+)
 from hyperloom.common.codex_session import (
     CodexSessionError,
     probe_codex_sandbox_capability,
@@ -423,6 +428,51 @@ def _write_private_codex_config(
     return config_path
 
 
+def _codex_toml_lines_to_overrides(lines: Sequence[str]) -> list[str]:
+    """Convert the generated MCP TOML subset into ``codex -c`` overrides.
+
+    Subscription mode must not write Hyperloom config into the operator's real
+    CODEX_HOME.  The generator above emits only section headers and scalar
+    assignments, so this small converter preserves the same config entirely on
+    argv while the official CLI remains owner of its home directory.
+    """
+    section = ""
+    overrides: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            if not section:
+                raise SpecialistAgentUnavailableError("empty Codex config section")
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not key.strip():
+            raise SpecialistAgentUnavailableError(f"unsupported generated Codex config line: {raw!r}")
+        dotted = f"{section}.{key.strip()}" if section else key.strip()
+        overrides.append(f"{dotted}={value.strip()}")
+    return overrides
+
+
+def _validate_codex_subscription_login(executable: str, *, env: Mapping[str, str]) -> None:
+    """Ask the official CLI whether its current account is a ChatGPT login."""
+    try:
+        completed = subprocess.run(
+            [executable, "login", "status"],
+            env=dict(env), capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SpecialistAgentUnavailableError(f"cannot inspect Codex subscription login: {exc}") from exc
+    text = "\n".join((completed.stdout or "", completed.stderr or "")).strip()
+    if completed.returncode != 0 or "logged in using chatgpt" not in text.lower():
+        detail = text[:300] if text else f"exit {completed.returncode}"
+        raise SpecialistAgentUnavailableError(
+            "Codex subscription mode requires an existing official CLI ChatGPT login; "
+            f"run `codex login` first (status: {detail})"
+        )
+
+
 def _build_specialist_env() -> dict[str, str]:
     """Build a minimal env for Bash-enabled specialist subprocesses."""
     inherit_secrets = env_bool("HYPERLOOM_SPECIALIST_INHERIT_SECRET_ENV", True)
@@ -522,6 +572,12 @@ class SpecialistSubprocessConfig:
 
     model: str = ""
     """Model id for the selected agent CLI. Empty = that CLI's own default."""
+
+    codex_auth_mode: str = ""
+    """Codex auth policy: auto, gateway, or subscription."""
+
+    reasoning_effort: str = ""
+    """Codex reasoning effort. Empty inherits the shared Codex default."""
 
     permission_mode: str = "bypassPermissions"
     """claude-cli ``--permission-mode``.
@@ -946,12 +1002,26 @@ class SpecialistSubprocessDispatcher:
             )
 
         if backend == AGENT_BACKEND_CODEX:
-            # Per-task CODEX_HOME so concurrent specialists and the operator's
-            # own Codex state stay independent. It lives in the task workspace
-            # rather than a temp dir because Codex refuses to create its helper
-            # binaries under /tmp and would run without its PATH aliases.
-            codex_home = workspace / ".codex"
-            env["CODEX_HOME"] = str(codex_home)
+            try:
+                codex_auth_mode = resolve_codex_auth_mode(self.config.codex_auth_mode or None)
+            except ValueError as exc:
+                return SpecialistSubprocessResult(
+                    done_payload=None, exit_code=None, elapsed_seconds=0.0,
+                    process_log_path=str(process_log), error=str(exc),
+                )
+            if codex_auth_mode == "subscription":
+                # The official runtime owns the ChatGPT login and refresh lifecycle.
+                # Never copy auth.json into a task directory; preserve the operator's
+                # CODEX_HOME (when explicit) and make API-routing env unable to shadow it.
+                env = scrub_codex_subscription_env(env)
+                explicit_home = (os.environ.get("CODEX_HOME") or "").strip()
+                if explicit_home:
+                    env["CODEX_HOME"] = explicit_home
+            else:
+                # Gateway sessions keep their task-local state isolated from the
+                # operator's own Codex config.
+                codex_home = workspace / ".codex"
+                env["CODEX_HOME"] = str(codex_home)
         if gpu_lease is not None:
             # Ray-managed GPU execution: Ray sets *_VISIBLE_DEVICES in
             # the actor's worker; never let the caller env pin them (that would
@@ -1267,9 +1337,26 @@ class SpecialistSubprocessDispatcher:
             )
         resolver_env = _codex_provider_resolver_overlay(base_env)
         try:
-            provider_config = resolve_codex_provider_config(env=resolver_env)
-        except CodexSessionError as exc:
-            raise SpecialistAgentUnavailableError(f"codex gateway is not configured: {exc}") from exc
+            auth_mode = resolve_codex_auth_mode(cfg.codex_auth_mode or None, env=resolver_env)
+            reasoning_effort = resolve_codex_reasoning_effort(
+                cfg.reasoning_effort or None, auth_mode=auth_mode, env=resolver_env
+            )
+        except ValueError as exc:
+            raise SpecialistAgentUnavailableError(str(exc)) from exc
+        if auth_mode == "gateway":
+            try:
+                provider_config = resolve_codex_provider_config(env=resolver_env)
+            except CodexSessionError as exc:
+                raise SpecialistAgentUnavailableError(f"codex gateway is not configured: {exc}") from exc
+        else:
+            from hyperloom.common.codex_session import CodexProviderConfig
+
+            provider_config = CodexProviderConfig(overrides=())
+            status_env = scrub_codex_subscription_env(dict(base_env))
+            explicit_home = (os.environ.get("CODEX_HOME") or "").strip()
+            if explicit_home:
+                status_env["CODEX_HOME"] = explicit_home
+            _validate_codex_subscription_login(executable, env=status_env)
         try:
             sandbox_mode = resolve_codex_sandbox_mode(env=dict(base_env))
         except CodexSessionError as exc:
@@ -1299,17 +1386,22 @@ class SpecialistSubprocessDispatcher:
         )
         env_additions = dict(provider_env_additions)
         env_additions.update(mcp_env_additions)
-        codex_home = workspace / ".codex"
-        try:
-            _write_private_codex_config(
-                codex_home=codex_home,
-                developer_instructions=system_prompt,
-                mcp_lines=mcp_lines,
-            )
-        except OSError as exc:
-            raise SpecialistAgentUnavailableError(
-                f"cannot prepare private Codex config under {codex_home}: {exc}"
-            ) from exc
+        inline_overrides: list[str] = []
+        if auth_mode == "gateway":
+            codex_home = workspace / ".codex"
+            try:
+                _write_private_codex_config(
+                    codex_home=codex_home,
+                    developer_instructions=system_prompt,
+                    mcp_lines=mcp_lines,
+                )
+            except OSError as exc:
+                raise SpecialistAgentUnavailableError(
+                    f"cannot prepare private Codex config under {codex_home}: {exc}"
+                ) from exc
+        else:
+            inline_overrides.append(f"developer_instructions={_toml_string(system_prompt)}")
+            inline_overrides.extend(_codex_toml_lines_to_overrides(mcp_lines))
 
         writable_dirs = self._writable_dirs(workspace, worktree)
         cmd: list[str] = [
@@ -1329,7 +1421,12 @@ class SpecialistSubprocessDispatcher:
             cmd.extend(["--add-dir", extra_dir])
         # ``features.memories=false`` matches the SDK session: a specialist must
         # not carry state between tasks.
-        for override in ("features.memories=false", *provider_config.overrides):
+        for override in (
+            "features.memories=false",
+            *provider_config.overrides,
+            *inline_overrides,
+            f"model_reasoning_effort={_toml_string(reasoning_effort)}",
+        ):
             cmd.extend(["-c", override])
         if cfg.model:
             cmd.extend(["-m", cfg.model])

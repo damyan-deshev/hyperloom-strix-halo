@@ -2302,3 +2302,61 @@ def test_a_protected_file_is_still_caught_once_git_is_excluded(tmp_path: Path) -
     with pytest.raises(WorkspaceSafetyError, match="read-only session changed the workspace"):
         guard.verify()
     assert driver.read_text() == "DRIVER = 'original'\n"
+
+
+def test_codex_subscription_backend_preserves_operator_home_and_omits_custom_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex_home = tmp_path / "operator-codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("opaque", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    monkeypatch.setenv("OPENAI_API_KEY", "must-not-reach-child")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.invalid/v1")
+
+    backend = CodexBackend(
+        runtime=AgentRuntimeConfig(
+            provider="codex",
+            model="gpt-test",
+            sandbox_mode="workspace-write",
+            options={"auth_mode": "subscription"},
+        )
+    )
+    env = backend._child_environment()
+    assert env["CODEX_HOME"] == str(codex_home)
+    assert "OPENAI_API_KEY" not in env and "OPENAI_BASE_URL" not in env
+
+    spec = AgentRunSpec(
+        system_prompt="Inspect.", user_prompt="Report.", cwd=str(tmp_path), model="gpt-test", reasoning_effort="max"
+    )
+    thread_options = backend._thread_start_options(_FakeCodexSdk, spec)
+    turn_options = backend._turn_options(_FakeCodexSdk, spec)
+    assert "model_provider" not in thread_options
+    assert turn_options["effort"] == "max"
+    assert not any(value.startswith("model_provider=") for value in backend._config_overrides(spec))
+
+
+def test_codex_subscription_role_files_stay_out_of_operator_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex_home = tmp_path / "operator-codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("opaque", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    backend = CodexBackend(
+        runtime=AgentRuntimeConfig(
+            provider="codex", model="gpt-test", options={"auth_mode": "subscription"}
+        )
+    )
+    spec = AgentRunSpec(
+        system_prompt="Lead.", user_prompt="Delegate.", cwd=str(tmp_path), model="gpt-test",
+        subagents={"reviewer": AgentRole(description="review", instructions="read only", reasoning_effort="max")},
+    )
+    overrides = backend._agent_role_overrides(spec)
+    role_ref = next(v for v in overrides if v.startswith("agents.reviewer.config_file="))
+    role_path = Path(json.loads(role_ref.split("=", 1)[1]))
+    assert codex_home not in role_path.parents
+    assert 'model_reasoning_effort = "max"' in role_path.read_text(encoding="utf-8")
+    assert (codex_home / "auth.json").read_text(encoding="utf-8") == "opaque"

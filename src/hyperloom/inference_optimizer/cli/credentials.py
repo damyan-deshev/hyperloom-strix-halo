@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from hyperloom.common.codex_auth import codex_subscription_state_present, resolve_codex_auth_mode
 from hyperloom.common.llm_config import (
     ANTHROPIC_SYNTHESIZABLE_KEY_ENVS,
     CLAUDE_OAUTH_TOKEN_ENV,
@@ -327,8 +328,17 @@ def _warn_on_oauth_widened_provider_shape() -> None:
 
 
 def _validate_credentials() -> None:
-    """Fail fast when no usable LLM endpoint/key is configured."""
-    _reject_cross_provider_pairing()
+    """Fail fast when no usable LLM endpoint/key or Codex subscription is configured."""
+    try:
+        codex_auth_mode = resolve_codex_auth_mode()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    codex_subscription = codex_auth_mode == "subscription" and codex_subscription_state_present()
+    # An explicitly selected subscription route ignores OpenAI API routing vars in
+    # its child, so stale gateway pairing cannot make that route unsafe.
+    if codex_auth_mode != "subscription":
+        _reject_cross_provider_pairing()
     _warn_on_shadowed_oauth_token()
     _warn_on_oauth_against_a_foreign_endpoint()
     _warn_on_oauth_widened_provider_shape()
@@ -338,6 +348,8 @@ def _validate_credentials() -> None:
     has_usable_endpoint = bool(
         (anthropic_url and has_anthropic_side) or (openai_url and os.environ.get("OPENAI_API_KEY"))
     )
+    if codex_subscription:
+        return
     if has_usable_endpoint and has_key:
         return
 
@@ -346,7 +358,8 @@ def _validate_credentials() -> None:
         missing.append("a usable endpoint/key pair")
     if not has_key:
         missing.append(
-            "an API key (OPENAI_API_KEY / ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN)"
+            "an API key/subscription login (OPENAI_API_KEY / ANTHROPIC_API_KEY / "
+            "ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN / `codex login`)"
         )
     repo_root = os.environ.get("REPO_ROOT") or os.getcwd()
     env_file = Path(repo_root) / ".env"
@@ -377,7 +390,10 @@ def _validate_credentials() -> None:
         "  4. Claude Max/Pro subscription (no API credits; run `claude setup-token`):\n"
         "       export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxx\n"
         "       # leave ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN unset: either one\n"
-        "       # switches the Claude CLI off subscription mode.",
+        "       # switches the Claude CLI off subscription mode.\n"
+        "  5. Codex ChatGPT subscription (no API key; official Codex CLI owns auth):\n"
+        "       codex login\n"
+        "       # optionally: --codex-auth subscription",
         file=sys.stderr,
     )
     sys.exit(2)

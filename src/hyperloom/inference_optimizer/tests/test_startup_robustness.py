@@ -32,10 +32,32 @@ def clean_creds_env(monkeypatch):
         "_".join(("DEEPSEEK", "API", "KEY")),
         "DEEPSEEK_BASE_URL",
         _OAUTH_ENV,
+        "CODEX_HOME",
+        "HYPERLOOM_CODEX_AUTH_MODE",
+        "HYPERLOOM_CODEX_REASONING_EFFORT",
     ):
         monkeypatch.delenv(var, raising=False)
     return monkeypatch
 
+
+
+
+def test_validate_credentials_passes_codex_subscription_login(clean_creds_env, tmp_path):
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("opaque", encoding="utf-8")
+    clean_creds_env.setenv("CODEX_HOME", str(codex_home))
+    clean_creds_env.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    cli_credentials._validate_credentials()
+
+
+def test_validate_credentials_subscription_requires_login_state(clean_creds_env, tmp_path, capsys):
+    clean_creds_env.setenv("CODEX_HOME", str(tmp_path / "missing"))
+    clean_creds_env.setenv("HYPERLOOM_CODEX_AUTH_MODE", "subscription")
+    with pytest.raises(SystemExit) as exc_info:
+        cli_credentials._validate_credentials()
+    assert exc_info.value.code == 2
+    assert "codex login" in capsys.readouterr().err
 
 def test_validate_credentials_passes_single_gateway(clean_creds_env):
     """Single-gateway pair (OPENAI_API_KEY + OPENAI_BASE_URL) passes."""

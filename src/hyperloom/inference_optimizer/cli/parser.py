@@ -13,6 +13,7 @@ from typing import NoReturn
 
 from .. import framework_registry
 from .backends import CRITIC_PROTOCOL_CHOICES
+from hyperloom.common.codex_auth import CODEX_AUTH_MODES
 from hyperloom.common.gpu_identity import AMD_GPU_DISPATCH_IDENTITIES
 from hyperloom.common.llm_config import is_anthropic_only, is_openai_only, provider_model_defaults
 
@@ -30,6 +31,7 @@ from hyperloom.common.llm_config import (
     DEFAULT_CLAUDE_MODEL,
     DEFAULT_CODEX_MODEL,
 )
+from hyperloom.common.reasoning_effort import REASONING_EFFORT_LEVELS
 from hyperloom.orchestrator.scoring.proposal_scorer import DEFAULT_SCORER_MODELS
 
 #: Fallback wall-clock budget. Named because ``--resume-from`` reads it back as
@@ -669,6 +671,22 @@ def _build_parser() -> argparse.ArgumentParser:
     opt.add_argument("--claude-model", type=str, default=_default_claude_model_env())
     opt.add_argument("--codex-model", type=str, default=_default_codex_model_env())
     opt.add_argument(
+        "--codex-auth",
+        choices=CODEX_AUTH_MODES,
+        default=os.environ.get("HYPERLOOM_CODEX_AUTH_MODE", "auto").strip().lower() or "auto",
+        help=(
+            "Codex authentication route. auto preserves an existing OPENAI_API_KEY gateway, "
+            "otherwise uses an existing official `codex login` ChatGPT session when present. "
+            "subscription forces the ChatGPT/Codex-plan route; gateway keeps the legacy API-key route."
+        ),
+    )
+    opt.add_argument(
+        "--codex-reasoning-effort",
+        choices=REASONING_EFFORT_LEVELS,
+        default=(os.environ.get("HYPERLOOM_CODEX_REASONING_EFFORT", "").strip().lower() or None),
+        help="Reasoning effort for Codex orchestration/critic turns. Empty uses the shared Codex default.",
+    )
+    opt.add_argument(
         "--allow-mm-text-fallback",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -941,6 +959,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Generic model override for the selected specialist backend. "
         "When omitted, Codex specialists use --codex-model and Claude "
         "specialists use --claude-model. KB_design §3.5 §6.",
+    )
+    opt.add_argument(
+        "--specialist-reasoning-effort",
+        dest="specialist_reasoning_effort",
+        choices=REASONING_EFFORT_LEVELS,
+        default=(os.environ.get("HYPERLOOM_SPECIALIST_REASONING_EFFORT", "").strip().lower() or None),
+        help=(
+            "Reasoning effort for Codex specialist turns. When omitted, inherits "
+            "--codex-reasoning-effort and then the shared Codex default."
+        ),
     )
     opt.add_argument(
         "--specialist-max-turns",

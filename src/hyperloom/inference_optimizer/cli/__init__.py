@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from hyperloom.common import llm_config
+from hyperloom.common.codex_auth import resolve_codex_auth_mode, codex_subscription_state_present
 from hyperloom.common.env import env_bool
 from hyperloom.common.llm_config import CLAUDE_OAUTH_TOKEN_ENV
 from hyperloom.common.llm_headers import parse_custom_headers
@@ -575,10 +576,20 @@ def _codex_model_should_follow_claude() -> bool:
 
 
 def _claude_model_should_follow_codex() -> bool:
-    """True when the operator supplied only OpenAI-compatible config."""
+    """True when Codex is the only usable agent-side credential."""
     if os.environ.get("INFERENCE_OPTIMIZER_CLAUDE_FOLLOWS_CODEX") == "1":
         return True
-    return llm_config.is_openai_only()
+    if llm_config.is_openai_only():
+        return True
+    try:
+        subscription_only = (
+            resolve_codex_auth_mode() == "subscription"
+            and codex_subscription_state_present()
+            and not llm_config.anthropic_agent_credentialed()
+        )
+    except ValueError:
+        subscription_only = False
+    return subscription_only
 
 
 def _catalog_probe_has_no_credential() -> bool:
@@ -839,10 +850,21 @@ def _smoke_test_codex_model(
     args: argparse.Namespace,
     resolved_urls: tuple[str, str] | None,
 ) -> None:
-    """WARN-only catalog check for ``--codex-model`` on an OpenAI-only launch, where it becomes the orchestration model.
+    """WARN-only model check for a Codex-led launch.
 
-    Steps down the ladder before Coordinator starts.
+    Gateway mode uses its ``/models`` catalogue. Subscription mode deliberately
+    leaves entitlement/model validation to the official Codex runtime because
+    ChatGPT availability is account-specific and is not an OpenAI API catalogue.
     """
+    try:
+        if resolve_codex_auth_mode() == "subscription":
+            print(
+                f"Preflight: Codex subscription mode; model {args.codex_model!r} will be "
+                "validated by the official Codex runtime."
+            )
+            return
+    except ValueError:
+        pass
     openai_url = os.environ.get("INFERENCE_OPTIMIZER_CATALOG_PROBE_URL", "").strip()
     if not openai_url:
         openai_url = os.environ.get("OPENAI_BASE_URL", "").strip()
@@ -2340,6 +2362,8 @@ async def _run_optimize(args: argparse.Namespace) -> int:
         critic_kb_mode=critic_kb_mode,
         codex_follows_claude=codex_follows_claude,
         critic_protocol=args.critic_protocol,
+        codex_auth_mode=str(getattr(args, "codex_auth", "") or ""),
+        codex_reasoning_effort=str(getattr(args, "codex_reasoning_effort", None) or ""),
     )
     # Expose active session_dir to in-process executors via the canonical pin env var; reinforced here for resume
     # paths.
@@ -2532,6 +2556,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     # Strict on purpose.
     args = parser.parse_args(argv)
+    if args.command == "optimize":
+        # Agent backend selection and preflight run before backend construction,
+        # so publish the CLI's Codex policy into the canonical environment now.
+        os.environ["HYPERLOOM_CODEX_AUTH_MODE"] = str(getattr(args, "codex_auth", "auto") or "auto")
+        if getattr(args, "codex_reasoning_effort", None):
+            os.environ["HYPERLOOM_CODEX_REASONING_EFFORT"] = str(args.codex_reasoning_effort)
     level = logging.WARNING - 10 * min(args.verbose, 2)
     logging.basicConfig(
         level=level,

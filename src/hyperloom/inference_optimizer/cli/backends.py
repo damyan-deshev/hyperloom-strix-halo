@@ -104,6 +104,8 @@ def _build_backends(
     critic_kb_mode: str = "inmemory",
     codex_follows_claude: bool = False,
     critic_protocol: str = "auto",
+    codex_auth_mode: str = "",
+    codex_reasoning_effort: str = "",
 ) -> dict[str, Any]:
     """Construct all per-role backends."""
     if critic_choice not in ("mock", "agent"):
@@ -151,6 +153,8 @@ def _build_backends(
             model=codex_model,
             # Scratch only.
             cwd=agent_dir(session_dir, "orchestration") / "codex_workspace",
+            auth_mode=codex_auth_mode,
+            reasoning_effort=codex_reasoning_effort,
         )
     else:
         # Orchestration is stateless: every tick opens a fresh session and
