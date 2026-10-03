@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from ..engine.session import launch_contract as launch_engine_contract, bind_session as bind_engine_session
+
 import argparse
 import json
 import logging
@@ -340,6 +342,7 @@ def _seed_shared_state(
         operator_extra_env=parse_operator_extra_env(args),
         bypass_scripts_dir=os.environ.get("HYPERLOOM_BYPASS_SCRIPTS_DIR", "").strip(),
         framework_repo_path=os.environ.get("FRAMEWORK_REPO_PATH", "").strip(),
+        engine_contract=launch_engine_contract(),
         benchmark_backend=os.environ.get("HYPERLOOM_BENCHMARK_BACKEND", "").strip().lower(),
         compute_partition=dict(compute_partition if compute_partition is not None else (published_shape() or {})),
         nodes=max(1, int(getattr(args, "nodes", 1) or 1)),
@@ -380,6 +383,7 @@ def _seed_shared_state(
             getattr(args, "conc_sweep_total_budget_sec", 9000) or 0,
         ),
     )
+    bind_engine_session(state, session_dir)
     state.save(session_dir)
     return state
 

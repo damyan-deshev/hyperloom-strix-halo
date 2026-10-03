@@ -64,6 +64,15 @@ class SpecialistDispatchCollaborator(CoordinatorCollaborator):
             params.setdefault("needs_gpu", True)
 
         domain = str(params.get("domain") or "").strip()
+        if domain == "engine_specialist" and getattr(state, "engine_contract", None):
+            from hyperloom.inference_optimizer.engine.contract import CONTRACT_ENV
+
+            params["engine_contract"] = dict(state.engine_contract)
+            params["engine_contract_path"] = os.environ.get(CONTRACT_ENV, "")
+            params["engine_model_path"] = str(state.model_path or "")
+            if resolve_specialist_profile(params).mode == "patch":
+                params.setdefault("bench", True)
+                params.setdefault("needs_gpu", True)
         normalize_dispatch_tags(params)
 
         if "pr_monitor_available" not in params:

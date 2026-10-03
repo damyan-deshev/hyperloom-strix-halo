@@ -151,6 +151,18 @@ SPECIALIST_DOMAINS: tuple[SpecialistDomain, ...] = (
         ),
     ),
     SpecialistDomain(
+        key="engine_specialist",
+        layer="native inference engine / graph / memory layout / kernels / build",
+        kb_anchor="framework",
+        description=(
+            "Engine-wide performance engineering under an immutable model, hardware and workload contract. "
+            "Edits native source, graph execution, scheduling, kernels, layouts and preprocessing in an isolated "
+            "worktree. Builds and validates candidate-owned runtimes on leased GPUs. Never changes the external "
+            "validator, benchmark contract, original weights or KEEP gates. Returns a source patch; the "
+            "Coordinator independently rebuilds, validates and measures it."
+        ),
+    ),
+    SpecialistDomain(
         key="framework_rewrite_specialist",
         layer="iterative-model pipeline source rewrites (diffusion / autoregressive video)",
         kb_anchor="framework",
@@ -266,8 +278,10 @@ def get_domain(key: str) -> SpecialistDomain | None:
     return None
 
 
-def authoring_domain_for_framework(framework: str | None) -> str:
+def authoring_domain_for_framework(framework: str | None, *, engine: bool = False) -> str:
     """Return the authoring domain that matches a framework's kind."""
+    if engine:
+        return "engine_specialist"
     name = str(framework or "").strip().lower()
     if not name:
         return "serving_specialist"

@@ -1299,7 +1299,10 @@ class FrameworkPhase:
         """Pick the authoring domain that matches the session's framework kind."""
         from ..specialists.domains import authoring_domain_for_framework
 
-        return authoring_domain_for_framework(getattr(self._coord.shared_state, "framework", ""))
+        state = self._coord.shared_state
+        return authoring_domain_for_framework(
+            getattr(state, "framework", ""), engine=bool(getattr(state, "engine_contract", None))
+        )
 
     def _render_rewrite_evidence_for_prompt(self) -> str:
         """Render the measured host-side rewrite evidence as prompt lines."""

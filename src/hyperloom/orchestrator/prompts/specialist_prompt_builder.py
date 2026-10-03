@@ -25,6 +25,7 @@ from hyperloom.common.perf_metric import is_agentx_mode
 from hyperloom.common.prompt_safety import defang_prompt_structure
 from hyperloom.inference_optimizer.framework_paths import framework_import_name
 from .agentx_context import corpus_lines, grading_lines
+from .engine_specialist import focus as _engine_focus, mandate as _engine_mandate
 
 from ..specialists.domains import (
     DEFAULT_SPECIALIST_MAX_TURNS,
@@ -823,6 +824,7 @@ def _focus_framework_rewrite_specialist(
 
 _DOMAIN_FOCUS_TEMPLATES: dict[str, "Callable[[SpecialistPromptInputs], list[str]]"] = {
     "serving_specialist": _focus_serving_specialist,
+    "engine_specialist": _engine_focus,
     "framework_rewrite_specialist": _focus_framework_rewrite_specialist,
     "kernel_switch_specialist": _focus_kernel_switch_specialist,
     "comm_specialist": _focus_comm_specialist,
@@ -872,6 +874,9 @@ class SpecialistPromptInputs:
     # ``framework_version`` is the precise install version (empty => no note).
     framework: str = ""
     framework_version: str = ""
+    engine_contract: dict[str, Any] = field(default_factory=dict)
+    engine_contract_path: str = ""
+    engine_model_path: str = ""
     # ``"agentx"`` for agentic trace replay, else synthetic; selects the
     # workload and grading blocks. ``agentx_corpus_shape`` supplies their
     # numbers, mirrored from SharedState so the prompt describes the corpus the
@@ -1278,10 +1283,15 @@ def _section_mandate(inp: SpecialistPromptInputs) -> list[str]:
         rows.append("")
         rows.append("Run status (read-only context; do NOT re-state these as your own measurements):")
         fw = inp.framework or None
+        def display(value: float) -> str:
+            if inp.engine_contract:
+                return f"{value:.3f} {inp.engine_contract['objective']['unit']}"
+            return format_primary_metric(fw, value)
+
         if inp.baseline_tput > 0:
-            rows.append(f"- baseline: {format_primary_metric(fw, inp.baseline_tput)}")
+            rows.append(f"- baseline: {display(inp.baseline_tput)}")
         if inp.current_tput > 0:
-            rows.append(f"- current best: {format_primary_metric(fw, inp.current_tput)}")
+            rows.append(f"- current best: {display(inp.current_tput)}")
         if inp.cumulative_gain_validated != 0:
             rows.append(f"- validated cumulative gain: {inp.cumulative_gain_validated:+.2f}%")
         if inp.keep_threshold_pct > 0:
@@ -1302,7 +1312,9 @@ def _section_mandate(inp: SpecialistPromptInputs) -> list[str]:
     )
 
     kind = (inp.task_kind or "").strip()
-    brief = _TASK_KIND_BRIEFS.get(kind, "")
+    brief = "" if inp.domain.key == "engine_specialist" else _TASK_KIND_BRIEFS.get(kind, "")
+    if inp.domain.key == "engine_specialist":
+        rows.extend(_engine_mandate(inp))
     if brief:
         rows.extend(["", brief])
 

@@ -151,7 +151,17 @@ def _normalise_framework_name(value: str | None) -> str:
 
 def _apply_operator_supplied_paths(args: Any, framework: str) -> None:
     """Publish ``--framework-path`` / ``--benchmark-scripts-dir`` as env."""
+    from ..engine.session import prepare_launch
+    from ..engine.contract import CONTRACT_ENV, EngineContractError
+
     fatal: list[str] = []
+    try:
+        prepare_launch(args, framework)
+    except (EngineContractError, OSError) as exc:
+        fatal.append(str(exc))
+    engine = bool(os.environ.get(CONTRACT_ENV, "").strip())
+    if engine and getattr(args, "benchmark_scripts_dir", None):
+        fatal.append("--engine-contract replaces --benchmark-scripts-dir; put the benchmark command in the contract")
     if framework == "custom":
         from hyperloom.orchestrator.actions.executors.benchmark_backend import (
             BENCHMARK_BACKEND_ENV,
@@ -186,7 +196,7 @@ def _apply_operator_supplied_paths(args: Any, framework: str) -> None:
                 continue
             if not already:
                 os.environ[env_name] = str(path.resolve())
-        elif framework == "custom" and not already:
+        elif framework == "custom" and not already and not (engine and env_name == "HYPERLOOM_BYPASS_SCRIPTS_DIR"):
             fatal.append(f"{flag} is required for --framework custom (or export {env_name})")
 
     if fatal:
@@ -220,6 +230,10 @@ def _restore_operator_supplied_paths_from_state(args: Any, state: SharedState) -
 def _require_custom_entrypoint(framework: str, gpu_type: str | None = None) -> None:
     """Fail at launch when ``--framework custom`` cannot resolve its script."""
     if str(framework or "").strip().lower() != "custom":
+        return
+    from ..engine.contract import CONTRACT_ENV
+
+    if os.environ.get(CONTRACT_ENV, "").strip():
         return
     from hyperloom.orchestrator.actions.executors._workload_envs import (
         apply_scriptable_runtime_defaults,
@@ -1845,6 +1859,9 @@ async def _run_optimize(args: argparse.Namespace) -> int:
         # Custom-workload paths: an explicit --framework-path / --benchmark-scripts-dir on this resume wins, else the
         # persisted value.
         _restore_operator_supplied_paths_from_state(args, state)
+        from ..engine.session import restore_session as restore_engine_session
+
+        restore_engine_session(args, state, session_dir)
         _apply_operator_supplied_paths(args, state.framework or "sglang")
         _require_custom_entrypoint(
             state.framework,
@@ -2308,6 +2325,11 @@ async def _run_optimize(args: argparse.Namespace) -> int:
 
     # T0 may have persisted warm-start state; preserve it before constructing the Coordinator.
     state = SharedState.load_or_init(session_dir)
+    from ..engine.session import bind_session as bind_engine_session
+
+    if state.engine_contract and getattr(args, "reset_state", False):
+        raise ValueError("--reset-state cannot discard an engine measurement contract; start a new campaign")
+    bind_engine_session(state, session_dir)
 
     backends = _build_backends(
         claude_model=args.claude_model,

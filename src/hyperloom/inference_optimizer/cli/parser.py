@@ -291,6 +291,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "checkout they would otherwise clone.",
     )
     opt.add_argument(
+        "--engine-contract",
+        default=None,
+        metavar="JSON",
+        help="Native-engine build/prepare/validate/benchmark contract for --framework custom. "
+        "Replaces --benchmark-scripts-dir, selects GPU-capable engine authoring, and seals the "
+        "workload and reference target for resume. Requires a dedicated source checkout and --tp 1.",
+    )
+    opt.add_argument(
         "--benchmark-scripts-dir",
         default=None,
         metavar="DIR",
