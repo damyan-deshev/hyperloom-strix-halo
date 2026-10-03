@@ -41,9 +41,17 @@ def read_object(path: Path) -> dict[str, Any]:
     def reject_constant(value: str) -> None:
         raise EngineError(f'Non-finite JSON constant: {value}')
 
+    def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise EngineError(f'Duplicate JSON key: {key}')
+            result[key] = value
+        return result
+
     try:
-        obj = json.loads(path.read_text(encoding='utf-8'), parse_constant=reject_constant)
-    except (OSError, json.JSONDecodeError) as exc:
+        obj = json.loads(path.read_text(encoding='utf-8'), parse_constant=reject_constant, object_pairs_hook=unique_keys)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise EngineError(f'Cannot read JSON object at {path}: {exc}') from exc
     if not isinstance(obj, dict):
         raise EngineError(f'Expected a JSON object at {path}')
@@ -65,8 +73,8 @@ def write_json(path: Path, value: Any) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def content_manifest(root: Path, *, allow_input_symlinks: bool = False) -> list[dict[str, Any]]:
-    """Hash a file or tree. HF input-file symlinks may be read, never generated-artifact symlinks."""
+def content_manifest(root: Path, *, allow_input_symlinks: bool = False, allow_internal_symlinks: bool = False) -> list[dict[str, Any]]:
+    """Hash complete content; permit explicitly scoped file links, never directory links."""
     if root.is_symlink() and not allow_input_symlinks:
         raise EngineError(f'Symlink is not an artifact: {root}')
     if root.is_file():
@@ -77,8 +85,10 @@ def content_manifest(root: Path, *, allow_input_symlinks: bool = False) -> list[
         raise EngineError(f'Content path does not exist: {root}')
     records = []
     for path in paths:
-        if path.is_symlink() and (not allow_input_symlinks or not path.is_file()):
-            raise EngineError(f'Unsupported symlink in content tree: {path}')
+        if path.is_symlink():
+            internal = allow_internal_symlinks and path.resolve().is_relative_to(root.resolve())
+            if not path.is_file() or not (allow_input_symlinks or internal):
+                raise EngineError(f'Unsupported symlink in content tree: {path}')
         if path.is_dir():
             continue
         if not path.is_file():
@@ -88,15 +98,17 @@ def content_manifest(root: Path, *, allow_input_symlinks: bool = False) -> list[
             'size': path.stat().st_size,
             'executable': bool(path.stat().st_mode & 0o111),
             'sha256': digest_file(path),
+            'link': os.readlink(path) if path.is_symlink() else '',
         })
     if not records:
         raise EngineError(f'Empty content tree: {root}')
     return records
 
 
-def content_digest(root: Path, *, allow_input_symlinks: bool = False) -> str:
+def content_digest(root: Path, *, allow_input_symlinks: bool = False, allow_internal_symlinks: bool = False) -> str:
     """Return a portable identity including logical paths, modes and complete bytes."""
-    return digest_json(content_manifest(root, allow_input_symlinks=allow_input_symlinks))
+    return digest_json(content_manifest(root, allow_input_symlinks=allow_input_symlinks,
+                                        allow_internal_symlinks=allow_internal_symlinks))
 
 
 def relative_path(raw: Any, *, field: str) -> Path:

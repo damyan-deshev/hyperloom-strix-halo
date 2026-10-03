@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .io import EngineError, content_digest, digest_file, digest_json, read_object, relative_path, write_json
+from .io import EngineError, content_digest, digest_file, read_object, relative_path, write_json
 
 CONTRACT_ENV = 'HYPERLOOM_ENGINE_CONTRACT'
 CONTRACT_SHA_ENV = 'HYPERLOOM_ENGINE_CONTRACT_SHA256'
@@ -97,7 +97,7 @@ def seal_contract(request_path: Path, *, source: Path, model: Path, destination:
     if not source.is_dir() or not model.exists():
         raise EngineError('Engine source and input model must exist')
     cache = Path(obj['cache_root'])
-    if cache.is_relative_to(source) or cache.is_relative_to(model) or source.is_relative_to(cache):
+    if cache.is_relative_to(source) or cache.is_relative_to(model) or source.is_relative_to(cache) or model.is_relative_to(cache):
         raise EngineError('Engine cache must be separate from source and model')
     if model.is_relative_to(source) or destination.resolve().is_relative_to(source):
         raise EngineError('Input model and sealed contract must be outside the editable source tree')
