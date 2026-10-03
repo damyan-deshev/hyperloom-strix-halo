@@ -1,0 +1,437 @@
+"""In-process MCP server exposing read-only ``context`` tools."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+log = logging.getLogger(__name__)
+
+
+MCP_SERVER_NAME = "inference_optimizer_context"
+
+
+def _qualified(tool_name: str) -> str:
+    """Return the fully-qualified MCP tool name."""
+    return f"mcp__{MCP_SERVER_NAME}__{tool_name}"
+
+
+@dataclass
+class ContextProvider:
+    """Read-only accessor over live session context for the pull tools."""
+
+    shared_state: Any
+    # Optional callables for context outside SharedState; ``None`` => absent.
+    inbox_reader: Callable[[int], str] | None = None
+    analysis_reader: Callable[[], str] | None = None
+    denial_reader: Callable[[int], str] | None = None
+    recent_outcomes_reader: Callable[[int], str] | None = None
+    running_tasks_reader: Callable[[], str] | None = None
+    # Whitelisted lane-light action runner; ``None`` => unavailable.
+    action_runner: Callable[[str, dict[str, Any]], Awaitable[str]] | None = None
+    # On-demand reference documents directory; ``None`` => unavailable.
+    reference_reader: Callable[[str], str] | None = None
+
+    def _safe(self, fn: Callable[[], str], label: str) -> str:
+        """Invoke a projection callable, never letting it crash the reactor."""
+        try:
+            out = fn()
+        except Exception as exc:
+            log.exception("context tool %s failed", label)
+            return f"(context tool {label} unavailable: {exc!r})"
+        return out if isinstance(out, str) and out else f"({label}: empty)"
+
+    def mission_status(self) -> str:
+        """Return the mission-status summary projection."""
+        return self._safe(self.shared_state.to_mission_summary, "mission_status")
+
+    def shared_state_summary(self) -> str:
+        """Return the prompt-oriented shared-state summary projection."""
+        return self._safe(self.shared_state.to_prompt_summary, "shared_state")
+
+    def gaps(self) -> str:
+        """Return the open-gaps summary projection."""
+        return self._safe(lambda: self.shared_state.to_gaps_summary(max_attempts=5), "gaps")
+
+    def warm_start(self) -> str:
+        """Return the warm-start summary projection."""
+        return self._safe(self.shared_state.to_warm_start_summary, "warm_start")
+
+    def proposal_scores(self) -> str:
+        """Return the proposal-scores summary projection."""
+        return self._safe(self.shared_state.to_proposal_scores_summary, "proposal_scores")
+
+    def intervention_mix(self) -> str:
+        """Return the intervention-mix summary projection."""
+        return self._safe(self.shared_state.to_intervention_mix_summary, "intervention_mix")
+
+    def why_denied(self, top_k: int = 6) -> str:
+        """Return a summary of recent policy denials."""
+        if self.denial_reader is not None:
+            return self._safe(lambda: self.denial_reader(top_k), "why_denied")
+        return self._safe(
+            lambda: self.shared_state.to_policy_denial_summary(top_k=top_k),
+            "why_denied",
+        )
+
+    def analysis_md(self) -> str:
+        """Return the current ``analysis.md`` contents."""
+        if self.analysis_reader is None:
+            return "(analysis.md reader not wired)"
+        return self._safe(self.analysis_reader, "analysis_md")
+
+    def inbox(self, since_seq: int = 0) -> str:
+        """Return inbox messages newer than a sequence number."""
+        if self.inbox_reader is None:
+            return "(inbox reader not wired)"
+        return self._safe(lambda: self.inbox_reader(since_seq), "inbox")
+
+    def recent_outcomes(self, top_k: int = 8) -> str:
+        """Return a summary of recent action outcomes."""
+        if self.recent_outcomes_reader is None:
+            return "(recent outcomes reader not wired)"
+        return self._safe(lambda: self.recent_outcomes_reader(top_k), "recent_outcomes")
+
+    def running_tasks(self) -> str:
+        """Return the in-flight task set with the resources each one holds."""
+        if self.running_tasks_reader is None:
+            return "(running tasks reader not wired)"
+        return self._safe(self.running_tasks_reader, "running_tasks")
+
+    async def run_action_now(
+        self,
+        action_name: str = "",
+        params: dict[str, Any] | None = None,
+    ) -> str:
+        """Await a whitelisted lane-light action without occupying a worker."""
+        if self.action_runner is None:
+            return "(run_action_now not wired)"
+        try:
+            out = await self.action_runner(action_name, dict(params or {}))
+        except Exception as exc:
+            log.exception("context tool %s failed", "run_action_now")
+            return f"(context tool run_action_now unavailable: {exc!r})"
+        return out if isinstance(out, str) and out else "(run_action_now: empty)"
+
+    def read_reference(self, name: str = "") -> str:
+        """Return the full text of a named on-demand reference document."""
+        if self.reference_reader is None:
+            return "(read_reference not wired)"
+        return self._safe(lambda: self.reference_reader(name), "read_reference")
+
+    def get_failure(self, failure_id: str = "") -> str:
+        """Return one failure evidence packet as JSON."""
+        fid = str(failure_id or "").strip()
+        if not fid:
+            return "(get_failure: failure_id is required)"
+
+        def _read() -> str:
+            fe = self.shared_state.find_failure(fid)
+            if fe is None:
+                # Evicted from the in-memory cap, or never existed; the mirror under reports/failures/ answers both
+                # cases.
+                return f"(get_failure: {fid!r} not in memory; Read $SESSION_DIR/reports/failures/{fid}.json)"
+            return json.dumps(fe, default=str, indent=2)
+
+        return self._safe(_read, "get_failure")
+
+    def get_variant_failures(self, task_id: str = "", top_k: int = 10) -> str:
+        """Return recent failure evidence packets, newest first."""
+        k = max(1, min(top_k, 50))
+
+        def _read() -> str:
+            if task_id:
+                entries = self.shared_state.failures_for_task(task_id)
+            else:
+                entries = list(reversed(self.shared_state.failures or []))
+            if not entries:
+                return "(no failure entries)"
+            return "\n".join(json.dumps(e, default=str) for e in entries[:k])
+
+        return self._safe(_read, "get_variant_failures")
+
+
+# Tool descriptors: (tool_name, description, input_schema, provider-method).
+_NO_ARGS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+_TOPK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"top_k": {"type": "integer", "minimum": 1, "maximum": 50}},
+    "additionalProperties": False,
+}
+_SINCE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"since_seq": {"type": "integer", "minimum": 0}},
+    "additionalProperties": False,
+}
+_RUN_ACTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action_name": {"type": "string"},
+        "params": {"type": "object"},
+    },
+    "required": ["action_name"],
+    "additionalProperties": False,
+}
+_REFERENCE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}},
+    "required": ["name"],
+    "additionalProperties": False,
+}
+_FAILURE_ID_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"failure_id": {"type": "string"}},
+    "required": ["failure_id"],
+    "additionalProperties": False,
+}
+_VARIANT_FAILURES_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "task_id": {"type": "string"},
+        "top_k": {"type": "integer", "minimum": 1, "maximum": 50},
+    },
+    "additionalProperties": False,
+}
+CONTEXT_TOOL_SPECS: tuple[tuple[str, str, dict[str, Any], str], ...] = (
+    (
+        "get_mission_status",
+        "Return the mission-progress snapshot: baseline, current best, "
+        "raw vs validated cumulative gain, optimization-stack freshness, "
+        "untried hot kernels, and time budget.",
+        _NO_ARGS_SCHEMA,
+        "mission_status",
+    ),
+    (
+        "get_shared_state",
+        "Return the full shared session-state summary (the verbose "
+        "execution detail: best config, stack entries, per-action attempt "
+        "history, discovered flags, warnings).",
+        _NO_ARGS_SCHEMA,
+        "shared_state_summary",
+    ),
+    (
+        "get_gaps",
+        "Return the structured gaps[] ledger: canonical_id / layer / "
+        "severity / symptom / attempt count and up to 5 recent attempts "
+        "(each with action, outcome, error_class, and failure_id when present).",
+        _NO_ARGS_SCHEMA,
+        "gaps",
+    ),
+    (
+        "get_warm_start",
+        "Return the Recipe KB T0 warm-start snapshot (cross-session priors: "
+        "what worked / failed in prior runs on a similar stack).",
+        _NO_ARGS_SCHEMA,
+        "warm_start",
+    ),
+    (
+        "get_proposal_scores",
+        "Return the advisory multi-rater proposal scores for the most "
+        "recent specialist round (0-10 likelihood-of-gain priors). "
+        "Advisory only — never a ranking directive.",
+        _NO_ARGS_SCHEMA,
+        "proposal_scores",
+    ),
+    (
+        "get_intervention_mix",
+        "Return the config-vs-code_patch intervention-mix telemetry "
+        "(how many config keeps vs source-patch keeps so far).",
+        _NO_ARGS_SCHEMA,
+        "intervention_mix",
+    ),
+    (
+        "why_denied",
+        "Return the most recent PolicyGate denials (action / rule / hint) "
+        "so you can see why a proposed intent was rejected and self-correct.",
+        _TOPK_SCHEMA,
+        "why_denied",
+    ),
+    (
+        "show_analysis_md",
+        "Return the latest TraceLens analysis.md snapshot (executive "
+        "summary, top operations with kernel_ids, recommendations, "
+        "priority markers).",
+        _NO_ARGS_SCHEMA,
+        "analysis_md",
+    ),
+    (
+        "get_inbox",
+        "Return inbox events addressed to orchestration. Pass since_seq to "
+        "page from a given sequence; omit for the full history.",
+        _SINCE_SCHEMA,
+        "inbox",
+    ),
+    (
+        "get_recent_outcomes",
+        "Return the most recent action outcomes — the async results of "
+        "prior delegate/request work (delegated_result: kind / state / "
+        "status / kept / gain / tput / error) plus review verdicts — so "
+        "you can close the act->observe loop within this turn instead of "
+        "waiting for the next-tick delta. Pass top_k to widen the window.",
+        _TOPK_SCHEMA,
+        "recent_outcomes",
+    ),
+    (
+        "get_running_tasks",
+        "Return the tasks currently in flight and what each one holds: "
+        "elapsed running seconds, specialist domain / gap, idempotency key, "
+        "lease TTL and remaining time, held lanes, leased GPU ids, and "
+        "heartbeat age. A dispatched task is otherwise invisible until it "
+        "terminates, so use this to judge whether to keep waiting on it, "
+        "plan around it, or escalate.",
+        _NO_ARGS_SCHEMA,
+        "running_tasks",
+    ),
+    (
+        "run_action_now",
+        "Run a CHEAP, lane-light action synchronously and get its result "
+        "back IN THIS TURN (closes the act->observe loop without waiting "
+        "for the next tick). Only a small whitelist of fast, non-GPU / "
+        "non-serving actions is eligible; anything heavy must still go "
+        "through emit_intent delegate (async). PolicyGate still gates the "
+        "run (phase / role / paths). Args: action_name (str), optional "
+        "params (object). For deep multi-step investigation, delegate to "
+        "a specialist sub-agent instead.",
+        _RUN_ACTION_SCHEMA,
+        "run_action_now",
+    ),
+    (
+        "read_reference",
+        "Return the full text of a named on-demand reference document "
+        "listed in the ON-DEMAND REFERENCE INDEX section of this prompt. "
+        "Pass the bare stem from that index (e.g. name='failure_recovery'). "
+        "Use when an action has just failed or you need the detailed "
+        "decision rules for a situation flagged in the index.",
+        _REFERENCE_SCHEMA,
+        "read_reference",
+    ),
+    (
+        "get_failure",
+        "Return the full structured failure evidence packet for a single "
+        "failure_id (from a delegated_result failure line or gap attempt). "
+        "Carries variant args, stage, error_class, error_excerpt, "
+        "server_log_path, and workspace so you can then `Read` the actual "
+        "log file.  Only the most recent packets stay in memory; an older "
+        "failure_id is still readable with "
+        "`Read($SESSION_DIR/reports/failures/<failure_id>.json)`.",
+        _FAILURE_ID_SCHEMA,
+        "get_failure",
+    ),
+    (
+        "get_variant_failures",
+        "Return the most recent failure evidence entries across the session, "
+        "optionally filtered to a single task_id.  Each entry is a JSON "
+        "object with failure_id, variant_name, stage, error_class, "
+        "error_excerpt, server_log_path, and workspace.  Use this to find "
+        "failure_ids you can then inspect with get_failure.",
+        _VARIANT_FAILURES_SCHEMA,
+        "get_variant_failures",
+    ),
+)
+
+
+CONTEXT_TOOL_NAMES: tuple[str, ...] = tuple(s[0] for s in CONTEXT_TOOL_SPECS)
+CONTEXT_TOOL_QUALIFIED_NAMES: tuple[str, ...] = tuple(_qualified(n) for n in CONTEXT_TOOL_NAMES)
+
+
+def _resolve_sdk(sdk_module: Any | None) -> Any | None:
+    """Resolve the Claude Agent SDK module."""
+    if sdk_module is not None:
+        return sdk_module
+    try:
+        return importlib.import_module("claude_agent_sdk")
+    except ImportError:
+        return None
+
+
+def _make_handler(
+    provider: ContextProvider,
+    method_name: str,
+) -> Callable[[dict[str, Any]], Any]:
+    """Build an async MCP handler returning the provider method's string."""
+
+    async def _handler(args: dict[str, Any]) -> dict[str, Any]:
+        """Invoke the bound provider method and wrap its string result."""
+        method = getattr(provider, method_name)
+        kwargs: dict[str, Any] = {}
+        if isinstance(args, dict):
+            if "top_k" in args:
+                kwargs["top_k"] = int(args["top_k"])
+            if "since_seq" in args:
+                kwargs["since_seq"] = int(args["since_seq"])
+            if "action_name" in args:
+                kwargs["action_name"] = str(args["action_name"])
+            if "params" in args and isinstance(args["params"], dict):
+                kwargs["params"] = args["params"]
+            if "name" in args:
+                kwargs["name"] = str(args["name"])
+            if "failure_id" in args:
+                kwargs["failure_id"] = str(args["failure_id"])
+            if "task_id" in args:
+                kwargs["task_id"] = str(args["task_id"])
+        try:
+            if method_name == "run_action_now":
+                text = await method(**kwargs)
+            else:
+                text = method(**kwargs)
+        except Exception as exc:
+            log.exception("context tool handler %s raised", method_name)
+            return {
+                "content": [{"type": "text", "text": f"error: {exc!r}"}],
+                "is_error": True,
+            }
+        if not isinstance(text, str):
+            text = json.dumps(text, default=str)
+        log.info(
+            "context_tool pull: %s args=%s -> %d chars",
+            method_name,
+            kwargs or {},
+            len(text),
+        )
+        return {"content": [{"type": "text", "text": text}]}
+
+    return _handler
+
+
+def build_context_tools_server(
+    provider: ContextProvider,
+    *,
+    sdk_module: Any | None = None,
+    tool_factory: Callable[..., Any] | None = None,
+    server_factory: Callable[..., Any] | None = None,
+) -> Any | None:
+    """Build the in-process MCP server exposing the read-only context tools."""
+    sdk = _resolve_sdk(sdk_module)
+    if tool_factory is None:
+        tool_factory = getattr(sdk, "tool", None) if sdk is not None else None
+    if server_factory is None:
+        server_factory = getattr(sdk, "create_sdk_mcp_server", None) if sdk is not None else None
+    if tool_factory is None or server_factory is None:
+        log.info(
+            "context-tools MCP server unavailable (sdk=%s).",
+            getattr(sdk, "__name__", "<none>"),
+        )
+        return None
+
+    decorated_tools = []
+    for tool_name, description, schema, method_name in CONTEXT_TOOL_SPECS:
+        decorator = tool_factory(tool_name, description, schema)
+        decorated_tools.append(decorator(_make_handler(provider, method_name)))
+    return server_factory(MCP_SERVER_NAME, "1.0.0", decorated_tools)
+
+
+__all__ = [
+    "CONTEXT_TOOL_NAMES",
+    "CONTEXT_TOOL_QUALIFIED_NAMES",
+    "CONTEXT_TOOL_SPECS",
+    "ContextProvider",
+    "MCP_SERVER_NAME",
+    "build_context_tools_server",
+]

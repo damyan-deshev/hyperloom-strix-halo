@@ -1,0 +1,116 @@
+# Pre-commit: local front door for static analysis and hygiene checks.
+#
+# Install:
+#   pip install pre-commit && pre-commit install
+#
+# Run everything once:
+#   pre-commit run --all-files
+#
+# Hooks run on staged/changed files by default. CI remains authoritative for
+# pytest, coverage, CodeQL, and full-tree Bandit on push.
+#
+# Rollout notes (see CONTRIBUTING.md and docs/contributing/style-guide.md):
+#   - gitleaks: mirrors secret-scan.yml (Docker-backed hook).
+#   - Full pytest stays in CI only (tests-coverage.yml).
+
+default_language_version:
+  python: python3.11
+
+repos:
+  # --- Universal hygiene (fast, low controversy) ---
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^docs/_build/
+      - id: end-of-file-fixer
+        exclude: ^docs/_build/
+      - id: check-merge-conflict
+      - id: check-yaml
+        exclude: ^docs/_build/
+      - id: check-toml
+      - id: check-added-large-files
+        args: ["--maxkb=512"]
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+
+  # --- Python: Ruff (same rules as pyproject.toml and lint.yml) ---
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.20
+    hooks:
+      - id: ruff
+        args: ["--force-exclude"]
+      - id: ruff-format
+
+  # --- Python: security (production paths; tests excluded) ---
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.9.4
+    hooks:
+      - id: bandit
+        args: ["-c", "pyproject.toml"]
+        additional_dependencies: ["bandit[toml]"]
+        exclude: "^.*/tests?/"
+
+  # --- Shell ---
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+
+  # --- YAML / GitHub Actions ---
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: ["-d", "{extends: relaxed, rules: {line-length: disable}}"]
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+
+  # --- License compliance (mirrors reuse-lint.yml) ---
+  - repo: https://github.com/fsfe/reuse-tool
+    rev: v5.0.2
+    hooks:
+      - id: reuse
+        pass_filenames: false
+
+  # --- Secret scan (mirrors secret-scan.yml) ---
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.28.0
+    hooks:
+      - id: gitleaks
+
+  # --- Spelling (docs + comments) ---
+  - repo: https://github.com/codespell-project/codespell
+    rev: v2.4.1
+    hooks:
+      - id: codespell
+        additional_dependencies: ["tomli"]
+        args:
+          - --ignore-words-list=rocm,hip,aiter,vllm,sglang,triton,jsonl,kwargs,nd,te,ser,crate,assertin
+          - --skip=*.json,*.jsonl,*.svg,*.lock,docs/_build,.venv,_audit_artifacts
+        exclude: ^(LICENSES/|docs/_build/)
+
+  # --- contextlib.suppress(Exception): the blind spot BLE001 cannot see ---
+  - repo: local
+    hooks:
+      - id: check-broad-suppress
+        name: check for unjustified contextlib.suppress(Exception)
+        entry: python scripts/check_broad_suppress.py src scripts
+        language: system
+        pass_filenames: false
+        types: [python]
+
+  # Enable once the mypy backlog is manageable (config in pyproject.toml):
+  # - repo: local
+  #   hooks:
+  #     - id: mypy
+  #       name: mypy (src/hyperloom)
+  #       entry: mypy src/hyperloom
+  #       language: system
+  #       types: [python]
+  #       pass_filenames: false
+  #       require_serial: true
