@@ -44,6 +44,7 @@ def _build_env(contract: dict[str, Any], recipe: dict[str, Any], env: dict[str, 
     keys = set(contract['request']['cache_env']) | set(GPU_MASK_ENV_NAMES) | {'HOME', 'LANG', 'TMPDIR'}
     result = {key: env[key] for key in keys if key in env}
     result.update(recipe['env'])
+    result.update(contract['request']['workload_env'])
     result['PYTHONDONTWRITEBYTECODE'] = '1'
     return scrub_benchmark_process_env(result)
 
@@ -162,6 +163,9 @@ def prepare_runtime(contract: dict[str, Any], source: Path, env: dict[str, str],
     if content_digest(model, allow_input_symlinks=True) != contract['model_digest']:
         raise EngineError('Input model bytes changed since contract sealing')
     recipe = load_recipe(source, contract['request']['recipe'])
+    for key, value in contract['request']['workload_env'].items():
+        if key in recipe['env'] and recipe['env'][key] != value:
+            raise EngineError(f'Build recipe conflicts with fixed workload_env: {key}')
     build_env = _build_env(contract, recipe, env)
     toolchain = _probe_toolchain(contract, source, build_env, workspace, deadline)
     identity = {

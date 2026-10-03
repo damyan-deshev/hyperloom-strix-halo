@@ -676,10 +676,32 @@ def extract_benchmark_measurement(
         before=dict.fromkeys(_LATENCY_FIELDS),
     )
 
-    if workspace is not None:
+    # Native builds can finish emitting numbers before the input/output checks
+    # complete. Their receipt, not a JSON filename/mtime, authorizes recovery.
+    from hyperloom.engine.receipt import MARKER, RESULT, read_validated_measurement
+    from hyperloom.engine.io import EngineError
+
+    engine_measurement = workspace is not None and (
+        (workspace / MARKER).exists() or bool(report.get("engine_runtime"))
+    )
+    if engine_measurement:
+        try:
+            raw = read_validated_measurement(workspace)
+        except (EngineError, OSError) as exc:
+            measurement.update(valid_measurement=False, reported_success=False)
+            measurement["nonfatal_warnings"].append(f"engine_validation_incomplete:{exc}")
+            measurement["ttft_e2el_source"] = LATENCY_UNAVAILABLE
+            measurement["tpot_source"] = LATENCY_UNAVAILABLE
+            return measurement
+        before = _latency_snapshot(measurement)
+        _merge_raw_result(measurement, raw, source_path=workspace / RESULT)
+        _tag_latency_origins(measurement, origins, label=LATENCY_FROM_RAW, before=before)
+        measurement["engine_runtime"] = raw["engine_runtime"]
+        measurement["engine_reference"] = raw["engine_reference"]
+    elif workspace is not None:
         for raw_path in _candidate_raw_jsons(workspace):
             raw = read_json(raw_path, default=None, require_dict=True)
-            if not raw or to_float(raw.get("output_throughput")) is None:
+            if not raw or raw.get("engine_runtime") or to_float(raw.get("output_throughput")) is None:
                 continue
             before = _latency_snapshot(measurement)
             _merge_raw_result(measurement, raw, source_path=raw_path)
@@ -700,13 +722,13 @@ def extract_benchmark_measurement(
 
     # Second-chance salvage from Magpie leak destinations when the in-workspace search found no usable measurement
     # (mtime-gated).
-    if not measurement["valid_measurement"] and workspace is not None:
+    if not measurement["valid_measurement"] and workspace is not None and not engine_measurement:
         for rescue_path in _rescue_candidate_paths(
             workspace,
             subprocess_started_unix=subprocess_started_unix,
         ):
             raw = read_json(rescue_path, default=None, require_dict=True)
-            if not raw or to_float(raw.get("output_throughput")) is None:
+            if not raw or raw.get("engine_runtime") or to_float(raw.get("output_throughput")) is None:
                 continue
             # Copy the leak into the workspace BEFORE merging so the NFS clone stays self-contained.
             materialized = _materialize_rescue_into_workspace(

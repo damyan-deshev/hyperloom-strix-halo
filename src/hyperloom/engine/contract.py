@@ -16,7 +16,8 @@ CONTRACT_SHA_ENV = 'HYPERLOOM_ENGINE_CONTRACT_SHA256'
 _DEFAULT_CACHE_ENV = ('PATH', 'LD_LIBRARY_PATH', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'HIP_PATH', 'ROCM_PATH',
                       'CMAKE_PREFIX_PATH', 'PYTORCH_ROCM_ARCH', 'HSA_OVERRIDE_GFX_VERSION')
 _OPERATOR_FIELDS = {'schema_version', 'recipe', 'cache_root', 'runtime_id', 'benchmark_script', 'evaluator_files',
-                    'build_timeout_s', 'reference_targets', 'workload_id', 'cache_env', 'toolchain_probes'}
+                    'build_timeout_s', 'reference_targets', 'workload_id', 'cache_env', 'toolchain_probes',
+                    'workload_env', 'throughput_unit'}
 
 
 def _absolute_path(raw: Any, field: str) -> Path:
@@ -57,6 +58,23 @@ def validate_targets(raw: Any) -> list[dict[str, Any]]:
     return raw
 
 
+def validate_workload_env(raw: Any) -> dict[str, str]:
+    """Fixed workload knobs, distinct from the candidate's editable build environment."""
+    from hyperloom.common.env_safety import (
+        BENCHMARK_SECRET_ENV_NAMES, BLOCKED_UNTRUSTED_ENV_NAMES, GPU_MASK_ENV_NAMES, valid_env_key,
+    )
+
+    if not isinstance(raw, dict):
+        raise EngineError('workload_env must be a string-to-string object')
+    forbidden = BENCHMARK_SECRET_ENV_NAMES | BLOCKED_UNTRUSTED_ENV_NAMES | GPU_MASK_ENV_NAMES
+    for key, value in raw.items():
+        if (not valid_env_key(key) or not isinstance(value, str) or '\x00' in value
+                or key in forbidden or key.startswith(('ENGINE_', 'HYPERLOOM_ENGINE_'))
+                or key in {'HOME', 'MODEL', 'MODEL_PATH', 'RESULT_DIR', 'RESULT_FILENAME', 'PROFILE'}):
+            raise EngineError(f'Invalid workload_env key/value: {key}')
+    return raw
+
+
 def load_request(path: Path) -> dict[str, Any]:
     """Validate operator configuration before any build, GPU allocation or hashing."""
     obj = read_object(path)
@@ -67,6 +85,11 @@ def load_request(path: Path) -> dict[str, Any]:
     for field in ('runtime_id', 'workload_id'):
         if not isinstance(obj.get(field), str) or not obj[field].strip():
             raise EngineError(f'{field} is required; do not mix hardware stacks or workload definitions')
+    unit = obj.get('throughput_unit', 'tokens/s')
+    if not isinstance(unit, str) or not unit.strip():
+        raise EngineError('throughput_unit must name the fixed objective unit')
+    obj['throughput_unit'] = unit
+    obj['workload_env'] = validate_workload_env(obj.get('workload_env', {}))
     obj['recipe'] = relative_path(obj.get('recipe', 'hyperloom.engine.json'), field='recipe').as_posix()
     obj['cache_root'] = str(_absolute_path(obj.get('cache_root'), 'cache_root'))
     obj['benchmark_script'] = str(_absolute_path(obj.get('benchmark_script'), 'benchmark_script'))

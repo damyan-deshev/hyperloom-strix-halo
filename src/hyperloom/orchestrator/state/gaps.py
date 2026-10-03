@@ -224,7 +224,10 @@ class GapRefreshCollaborator(CoordinatorCollaborator):
             variant = str(row.get("variant_name") or "").strip()
             # Variant discriminator keeps distinct crash causes in distinct gaps.
             key = f"{action}::{err}::{variant}" if variant else f"{action}::{err}"
-            layer, domain = self._gap_layer_for_action(action, str(getattr(self.shared_state, "framework", "") or ""))
+            layer, domain = self._gap_layer_for_action(
+                action, str(getattr(self.shared_state, "framework", "") or ""),
+                engine_mode=bool(getattr(self.shared_state, "engine_contract", None)),
+            )
             excerpt = str(row.get("error_excerpt") or "")
             detail = next((ln.strip() for ln in excerpt.splitlines() if ln.strip()), err)[:200]
             symptom = f"{action}/{variant} fails: {detail}" if variant else f"{action} repeatedly fails with {detail}"
@@ -311,7 +314,7 @@ class GapRefreshCollaborator(CoordinatorCollaborator):
         )
 
     @staticmethod
-    def _gap_layer_for_action(action: str, framework: str = "") -> tuple[str, str]:
+    def _gap_layer_for_action(action: str, framework: str = "", *, engine_mode: bool = False) -> tuple[str, str]:
         """Map an action name → (layer, domain_hint) for gap rows.
 
         Args:
@@ -340,7 +343,7 @@ class GapRefreshCollaborator(CoordinatorCollaborator):
             return ("kernel_agent", "kernel_switch_specialist")
         if a in {"baseline"}:
             return ("system", "system_specialist")
-        return ("framework", authoring_domain_for_framework(framework))
+        return ("framework", authoring_domain_for_framework(framework, engine_mode=engine_mode))
 
     def _record_explore_round_gaps(
         self,

@@ -58,7 +58,7 @@ def warm_engine_specialist(params: dict[str, Any], state: Any) -> None:
     # so a one-GPU host does not need a spare card.
     if params.get('mode', 'patch') == 'patch':
         params.update(mode='patch', bench=True, needs_gpu=True)
-        if params.get('task_kind') in ('framework_local_explore', 'framework_authoring'):
+        if params.get('task_kind') in ('framework_local_explore', 'framework_authoring', 'explore_apply_retry'):
             params['task_kind'] = 'engine_authoring'
     notes = (
         '\n\nENGINE EXPERIMENT CONTRACT (operator-owned; do not edit):\n'
@@ -71,4 +71,8 @@ def warm_engine_specialist(params: dict[str, Any], state: Any) -> None:
         '--source <your isolated worktree> --output <your scratch result directory>\n'
         'Deliver source/recipe diffs, not cache paths. Integration rebuilds the accepted source independently.\n'
     )
-    params['notes'] = str(params.get('notes') or '') + notes
+    current_best = getattr(state, 'current_best', None) or {}
+    if isinstance(current_best, dict) and current_best.get('workspace'):
+        notes += f'Current accepted measurement workspace: {current_best["workspace"]}\n'
+        notes += 'Inspect engine_reference.json there for the measured advisory reference gap.\n'
+    params['notes'] = str(params.get('notes') or '').split('\n\nENGINE EXPERIMENT CONTRACT', 1)[0] + notes

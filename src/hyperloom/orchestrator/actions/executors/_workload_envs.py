@@ -2295,6 +2295,9 @@ def materialize_config_with_envs(
             env_levers=env_levers,
         )
     seal_server_argv(envs, bench.get("framework"))
+    from hyperloom.engine.benchmark import validate_engine_benchmark
+
+    validate_engine_benchmark(bench, _operator_extra_env())
     output_dir.mkdir(parents=True, exist_ok=True)
     materialized = output_dir / out_name
     with materialized.open("w", encoding="utf-8") as f:

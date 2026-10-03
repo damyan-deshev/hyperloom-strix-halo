@@ -1184,7 +1184,7 @@ class FrameworkPhase:
                 notes_lines.append(f"- advice: {advice}")
         notes = "\n".join(notes_lines).strip()
         params: dict[str, Any] = {
-            "domain": "serving_specialist",
+            "domain": self._authoring_specialist_domain(),
             "source_phase": "FRAMEWORK_AGENT",
             "lever_kind": LEVER_SOURCE_PATCH,
             "gap_canonical_id": gap_cid,
