@@ -44,6 +44,8 @@ MAGPIE_BUILTIN_SCRIPTS = frozenset(
         "vllm_mi355x.sh",
         "sglang_mi300x.sh",
         "sglang_mi355x.sh",
+        "vllm_radeon8060s.sh",
+        "sglang_radeon8060s.sh",
         "atom_mi300x.sh",
         "atom_mi355x.sh",
     }

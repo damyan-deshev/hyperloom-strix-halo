@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from hyperloom.common.gpu_identity import AMD_GPU_DISPATCH_IDENTITIES
 
@@ -22,6 +23,7 @@ _GFX_TO_RUNNER: dict[str, str] = {
     # gfx arch -> Magpie runner label, so launchers and runtime materializers agree on the selected benchmark script.
     "gfx942": "mi300x",
     "gfx950": "mi355x",
+    "gfx1151": "radeon8060s",
 }
 
 #: Re-exported from ``hyperloom.common`` so provenance and this module cannot
@@ -54,8 +56,13 @@ def _resolve_gpu_type(
     return (probed or user_specified), warnings
 
 
+def _compact_product_text(value: str) -> str:
+    """Normalize board names so ``Radeon 8060S`` matches ``radeon8060s``."""
+    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+
+
 def _autodetect_gpu_type() -> str | None:
-    """Return mi300x|mi308x|mi325x|mi355x or None if undetectable."""
+    """Return a supported AMD board label, or ``None`` if undetectable."""
     import subprocess
 
     try:
@@ -64,9 +71,10 @@ def _autodetect_gpu_type() -> str | None:
             capture_output=True,
             text=True,
             timeout=5,
-        ).stdout.upper()
+        ).stdout
+        compact_out = _compact_product_text(out)
         for tag in _PRODUCT_TAGS:
-            if tag in out:
+            if _compact_product_text(tag) in compact_out:
                 return tag.lower()
     except (FileNotFoundError, subprocess.TimeoutExpired, PermissionError, OSError):
         # rocm-smi missing / slow / not permitted; fall through to the torch gcnArchName probe below (autodetect is

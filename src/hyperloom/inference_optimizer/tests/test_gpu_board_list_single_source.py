@@ -112,6 +112,11 @@ def test_a_board_never_answers_to_another_boards_arch():
             assert not is_gfx_arch(board, other), f"{board} answered to {other}"
 
 
+
+def test_radeon8060s_identity_is_gfx1151_with_40_cus():
+    assert AMD_GPU_DISPATCH_IDENTITIES["radeon8060s"] == ("gfx1151", 40)
+    assert gfx_arch_for_gpu_type("radeon8060s") == "gfx1151"
+
 def test_the_t0_recipe_isa_map_is_the_table():
     """T0 warm-start offers a recipe across same-ISA boards, so its map has to be the table's."""
     from hyperloom.orchestrator.knowledge import recipe_kb_t0

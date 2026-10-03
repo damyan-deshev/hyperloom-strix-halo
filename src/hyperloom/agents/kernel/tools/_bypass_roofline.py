@@ -44,6 +44,17 @@ _PEAK_TFLOPS_MI325: dict[str, float] = {
     "float32": 194.0,
 }
 
+_PEAK_TFLOPS_RADEON8060S: dict[str, float] = {
+    "bf16": 59.4,
+    "bfloat16": 59.4,
+    "f16": 59.4,
+    "fp16": 59.4,
+    "float16": 59.4,
+    "fp32": 29.7,
+    "f32": 29.7,
+    "float32": 29.7,
+}
+
 _VENDOR_PEAK_TFLOPS_MI300: dict[str, float] = {
     "bf16": 1307.4,
     "bfloat16": 1307.4,
@@ -79,6 +90,7 @@ _HW_SPECS: dict[str, dict[str, Any]] = {
     "mi300x": {"hbm_bw_gbps": 5300.0, "peak_tflops": _PEAK_TFLOPS_MI300},
     "mi308x": {"hbm_bw_gbps": 5300.0, "peak_tflops": _PEAK_TFLOPS_MI300},
     "mi325x": {"hbm_bw_gbps": 6000.0, "peak_tflops": _PEAK_TFLOPS_MI325},
+    "radeon8060s": {"hbm_bw_gbps": 256.0, "peak_tflops": _PEAK_TFLOPS_RADEON8060S},
 }
 _VENDOR_HW_SPECS: dict[str, dict[str, Any]] = {
     "mi300x": {"hbm_bw_gbps": 5300.0, "peak_tflops": _VENDOR_PEAK_TFLOPS_MI300},

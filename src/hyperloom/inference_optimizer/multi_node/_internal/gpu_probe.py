@@ -12,13 +12,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ...gpu_types import _AMD_GPU_TYPES, _GFX_TO_RUNNER, _PRODUCT_TAGS
+from ...gpu_types import _AMD_GPU_TYPES, _GFX_TO_RUNNER, _PRODUCT_TAGS, _compact_product_text
 from . import ray_dashboard, ssh_client, ssh_known_hosts
 from .external_state import build_external_state_from_env, external_service_url
 
 log = logging.getLogger(__name__)
 
-# One command that prints the product name, falling back to torch's gcnArchName (gfx942 / gfx950) when rocm-smi is
+# One command that prints the product name, falling back to torch's gcnArchName (for example gfx942 / gfx950 / gfx1151) when rocm-smi is
 # unavailable on PATH.
 _PROBE_CMD = (
     "rocm-smi --showproductname 2>/dev/null || "
@@ -32,9 +32,9 @@ _TERMINAL_STATUSES = {"SUCCEEDED", "FAILED", "STOPPED"}
 
 def _parse_gpu_type(text: str) -> str | None:
     """Map rocm-smi / gcnArchName output to a known AMD runner type."""
-    upper = (text or "").upper()
+    compact = _compact_product_text(text)
     for tag in _PRODUCT_TAGS:
-        if tag in upper:
+        if _compact_product_text(tag) in compact:
             candidate = tag.lower()
             if candidate in _AMD_GPU_TYPES:
                 return candidate

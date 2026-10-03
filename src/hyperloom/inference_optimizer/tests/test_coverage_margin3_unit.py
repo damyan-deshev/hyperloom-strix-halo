@@ -120,6 +120,7 @@ def test_gpu_type_resolution_env_probe_and_runner(monkeypatch) -> None:
 
     assert gpu_types._gpu_runner_type("MI325X") == "mi300x"
     assert gpu_types._gpu_runner_type("mi355x") == "mi355x"
+    assert gpu_types._gpu_runner_type("radeon8060s") == "radeon8060s"
 
     resolved, warnings = gpu_types._resolve_gpu_type("mi300x", "mi355x")
     assert resolved == "mi355x"
@@ -157,6 +158,12 @@ def test_gpu_type_autodetect_rocm_and_torch_fallback(monkeypatch) -> None:
 
     monkeypatch.setattr(subprocess, "run", _rocm_ok)
     assert gpu_types._autodetect_gpu_type() == "mi325x"
+
+    class _RadeonCompleted:
+        stdout = "GPU[0] : Card series: AMD Radeon 8060S Graphics"
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _RadeonCompleted())
+    assert gpu_types._autodetect_gpu_type() == "radeon8060s"
 
     def _rocm_missing(*_args, **_kwargs):
         raise FileNotFoundError("rocm-smi")

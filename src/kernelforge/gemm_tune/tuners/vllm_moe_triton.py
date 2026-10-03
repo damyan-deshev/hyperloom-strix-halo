@@ -415,6 +415,7 @@ def main():
         "shape_details": shape_details,
         "best_speedup": None if best_speedup is None else round(best_speedup, 4),
         "avg_speedup": None if avg_speedup is None else round(avg_speedup, 4),
+        "device_name": torch.cuda.get_device_name(0).replace(" ", "_"),
     }}
     if errors:
         out["errors"] = errors[:5]
@@ -529,11 +530,14 @@ class VllmMoeTritonTuner(BaseTuner):
         # Write config file in vLLM expected format: E=<experts>,N=<N>,device_name=<gpu>,dtype=<dtype>.json
         E = profile.num_experts
         N = profile.effective_moe_intermediate
-        gpu_name = self.ctx.gpu_type.replace(" ", "_").upper()
-        if "mi300" in gpu_name.lower():
-            gpu_name = "AMD_Instinct_MI300X"
-        elif "mi355" in gpu_name.lower():
-            gpu_name = "AMD_Instinct_MI355X"
+        gpu_name = str(script_result.get("device_name") or "").strip()
+        if not gpu_name:
+            # Compatibility fallback for older generated sweep payloads.
+            gpu_name = self.ctx.gpu_type.replace(" ", "_").upper()
+            if "mi300" in gpu_name.lower():
+                gpu_name = "AMD_Instinct_MI300X"
+            elif "mi355" in gpu_name.lower():
+                gpu_name = "AMD_Instinct_MI355X"
 
         # The dtype in the name is what vLLM matches against, so it states the dtype the sweep benchmarked.
         config_filename = f"E={E},N={N},device_name={gpu_name},dtype=bfloat16.json"

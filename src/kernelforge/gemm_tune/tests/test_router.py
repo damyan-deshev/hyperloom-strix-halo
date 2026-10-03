@@ -130,6 +130,20 @@ class TestSelectTuners:
         blockscale = [s for s in specs if s.name == "a8w8_blockscale"][0]
         assert blockscale.should_run
 
+    def test_gfx1151_sglang_aiter_tuners_fail_closed(self):
+        profile = _make_profile(is_moe=True, num_experts=64, num_experts_per_tok=4, moe_intermediate_size=1024)
+        specs = select_tuners(
+            profile, framework="sglang", precision="fp8", quant_type="blockscale", gpu_type="radeon8060s"
+        )
+        assert specs
+        assert not any(s.should_run for s in specs)
+        assert all("gfx1151" in (s.skip_reason or "") for s in specs)
+
+    def test_gfx1151_normal_vllm_tuners_remain_available(self):
+        profile = _make_profile(is_moe=True, num_experts=64, num_experts_per_tok=4)
+        specs = select_tuners(profile, framework="vllm", precision="bf16", gpu_type="radeon8060s")
+        assert any(s.name == "vllm_moe_triton" and s.should_run for s in specs)
+
     def test_vllm_moe(self):
         profile = _make_profile(is_moe=True, num_experts=64, num_experts_per_tok=4)
         specs = select_tuners(profile, framework="vllm", precision="bf16")

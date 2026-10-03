@@ -132,6 +132,19 @@ def test_mi355x_uses_vendor_peak_when_achievable_absent():
     assert r["bandwidth_utilization_pct"] > 0.0
 
 
+def test_radeon8060s_uses_trace_lens_reference_peak():
+    r = compute_roofline(
+        category="GEMM",
+        shape_str="(128,128) bf16<br>(128,128) bf16",
+        gpu_time_us=10.0,
+        gpu_type="radeon8060s",
+    )
+    assert r is not None
+    assert r["compute_peak_convention"] == "achievable"
+    assert r["compute_peak_tflops"] == 59.4
+    assert r["bandwidth_utilization_pct"] > 0.0
+
+
 def test_unknown_gpu_returns_none():
     r = compute_roofline(
         category="GEMM",
