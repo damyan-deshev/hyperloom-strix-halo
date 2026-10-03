@@ -1286,10 +1286,17 @@ def _section_mandate(inp: SpecialistPromptInputs) -> list[str]:
         rows.append("")
         rows.append("Run status (read-only context; do NOT re-state these as your own measurements):")
         fw = inp.framework or None
+        # Native custom throughput is not per-image latency. Units are pinned in
+        # the engine contract notes rather than inferred from the transport.
+        def display_tput(value: float) -> str:
+            if inp.domain.key == "engine_specialist":
+                return f"{value:.1f} (objective units from engine contract)"
+            return format_primary_metric(fw, value)
+
         if inp.baseline_tput > 0:
-            rows.append(f"- baseline: {format_primary_metric(fw, inp.baseline_tput)}")
+            rows.append(f"- baseline: {display_tput(inp.baseline_tput)}")
         if inp.current_tput > 0:
-            rows.append(f"- current best: {format_primary_metric(fw, inp.current_tput)}")
+            rows.append(f"- current best: {display_tput(inp.current_tput)}")
         if inp.cumulative_gain_validated != 0:
             rows.append(f"- validated cumulative gain: {inp.cumulative_gain_validated:+.2f}%")
         if inp.keep_threshold_pct > 0:

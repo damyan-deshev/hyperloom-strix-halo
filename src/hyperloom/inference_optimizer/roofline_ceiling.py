@@ -1066,6 +1066,10 @@ def compute_roofline_breakdown_from_state(
     arm: str | None = None,
 ) -> RooflineBreakdown:
     """Primary decode ceiling + T_mem/T_cmp side projections."""
+    if getattr(state, "engine_contract", None):
+        # A custom native objective may be prefill or a workload aggregate, not
+        # this legacy decode model. Use measured per-kernel evidence instead.
+        return _EMPTY_BREAKDOWN
     runtime = resolve_runtime_workload(state, arm=arm)
     # Diffusion (xDiT) uses a distinct images/sec ceiling.
     if (runtime.framework or "").strip().lower() == "xdit":

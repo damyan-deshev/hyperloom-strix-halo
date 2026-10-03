@@ -448,20 +448,30 @@ them**:
 <!-- phase: FRAMEWORK_AGENT -->
 ### Choosing specialist domain by bottleneck
 
-First split on what the workload *is*, because the two authoring domains share
-almost no surface. A request-serving framework (sglang / vllm / atom) has a
-scheduler, continuous batching and a KV cache; a scriptable pipeline (xdit /
-custom, i.e. diffusion or autoregressive rollout) has none of those, and its
-wins are redundant work the loop creates — step-invariant computations redone
-every step, collectives that round-trip through the host to agree on a shape,
-tables rebuilt and re-uploaded. Sending a scriptable pipeline to
-`serving_specialist` aims it at a hot path that does not exist there.
+First check `native_engine_mode` in the session summary. In an opted-in
+native engine experiment, `custom` is the benchmark transport, not a diffusion
+model classification. The internal authoring phase selects `engine_specialist`
+and uses the existing whole-machine GPU lease, including on one-GPU hosts.
+That specialist may change native source, build configuration, kernels,
+scheduling and weight preparation while preserving the sealed model/workload/
+evaluator contract. It returns source diffs; independent integration rebuilds
+and evaluates them before KEEP. Reference engine numbers are advisory only.
+Do not apply per-image reciprocal-throughput latency or a legacy decode ceiling
+to this arbitrary objective. Native profiling requires the external evaluator
+to capture suitable traces on a profile leg.
+
+Otherwise split on what the workload *is*. A request-serving framework
+(sglang / vllm / atom) has a scheduler, continuous batching and a KV cache.
+The default scriptable authoring route targets diffusion or autoregressive
+rollouts: redundant loop work, step-invariant computations, host round trips,
+and repeated uploads. It retains `framework_rewrite_specialist`; enabling
+native engine mode does not change other custom workloads.
 
 * **host overhead, `torch.compile`, GPU idle %, and any other
   framework-layer authoring** → `serving_specialist` for a serving framework,
   `framework_rewrite_specialist` for a scriptable one
 * **cuda graph misses, KV-cache pressure, queue depth** → `serving_specialist`
-  (serving frameworks only; these do not exist in a scriptable pipeline)
+  (or the internal engine author in native mode, when its runtime has these features)
 * **attention / AllReduce / MoE expert dispatch** → `kernel_switch_specialist`
 * **AllReduce / RCCL / QuickReduce hot kernels** → `comm_specialist`
 * **register pressure, inductor advice** → `compiler_specialist`

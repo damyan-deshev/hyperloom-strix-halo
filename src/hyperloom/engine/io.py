@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -20,7 +21,7 @@ class EngineError(ValueError):
 def digest_file(path: Path) -> str:
     """Hash complete bytes, streaming even multi-gigabyte model files."""
     h = hashlib.sha256()
-    with path.open('rb') as stream:
+    with path.open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b''):
             h.update(block)
     return h.hexdigest()
@@ -28,18 +29,24 @@ def digest_file(path: Path) -> str:
 
 def canonical_json(value: Any) -> str:
     """Serialize metadata without non-finite numbers or order-dependent hashes."""
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def digest_json(value: Any) -> str:
     """Hash a JSON value using the manifest's canonical encoding."""
-    return hashlib.sha256(canonical_json(value).encode('utf-8')).hexdigest()
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
 def read_object(path: Path) -> dict[str, Any]:
     """Read a JSON object; reject malformed or ambiguous numeric values."""
     def reject_constant(value: str) -> None:
         raise EngineError(f'Non-finite JSON constant: {value}')
+
+    def finite_float(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise EngineError(f'Non-finite JSON number: {value}')
+        return number
 
     def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -50,7 +57,7 @@ def read_object(path: Path) -> dict[str, Any]:
         return result
 
     try:
-        obj = json.loads(path.read_text(encoding='utf-8'), parse_constant=reject_constant, object_pairs_hook=unique_keys)
+        obj = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant, parse_float=finite_float, object_pairs_hook=unique_keys)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise EngineError(f'Cannot read JSON object at {path}: {exc}') from exc
     if not isinstance(obj, dict):
@@ -64,8 +71,8 @@ def write_json(path: Path, value: Any) -> None:
     fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
     tmp = Path(name)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            stream.write(canonical_json(value) + '\n')
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(canonical_json(value) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         tmp.replace(path)
@@ -80,7 +87,7 @@ def content_manifest(root: Path, *, allow_input_symlinks: bool = False, allow_in
     if root.is_file():
         paths = [root]
     elif root.is_dir():
-        paths = sorted(root.rglob('*'))
+        paths = sorted(root.rglob("*"))
     else:
         raise EngineError(f'Content path does not exist: {root}')
     records = []
@@ -94,11 +101,11 @@ def content_manifest(root: Path, *, allow_input_symlinks: bool = False, allow_in
         if not path.is_file():
             raise EngineError(f'Non-regular content: {path}')
         records.append({
-            'path': path.relative_to(root).as_posix() if path != root else '.',
-            'size': path.stat().st_size,
-            'executable': bool(path.stat().st_mode & 0o111),
-            'sha256': digest_file(path),
-            'link': os.readlink(path) if path.is_symlink() else '',
+            "path": path.relative_to(root).as_posix() if path != root else ".",
+            "size": path.stat().st_size,
+            "executable": bool(path.stat().st_mode & 0o111),
+            "sha256": digest_file(path),
+            "link": os.readlink(path) if path.is_symlink() else "",
         })
     if not records:
         raise EngineError(f'Empty content tree: {root}')
@@ -113,10 +120,10 @@ def content_digest(root: Path, *, allow_input_symlinks: bool = False, allow_inte
 
 def relative_path(raw: Any, *, field: str) -> Path:
     """Validate a nonempty portable relative path at the JSON boundary."""
-    if not isinstance(raw, str) or not raw.strip() or '\x00' in raw or '\\' in raw:
+    if not isinstance(raw, str) or not raw.strip() or "\u0000" in raw or "\\" in raw:
         raise EngineError(f'{field} must be a nonempty relative POSIX path')
     path = Path(raw)
-    if path.is_absolute() or '..' in path.parts or path == Path('.'):
+    if path.is_absolute() or ".." in path.parts or path == Path("."):
         raise EngineError(f'{field} must stay within its declared root')
     return path
 

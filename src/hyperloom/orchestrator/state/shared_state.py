@@ -1250,6 +1250,9 @@ class SharedState(_RenderMixin, GapsStateMixin, _PhaseStateMixin):
 
     def _backfill_scriptable_latency(self) -> None:
         """Derive ``current_best.e2el_mean_ms`` from ``tput`` for scriptable runs."""
+        if self.engine_contract:
+            # Native token throughput is not reciprocal request latency.
+            return
         try:
             from hyperloom.inference_optimizer import framework_registry
 
@@ -1959,6 +1962,8 @@ class SharedState(_RenderMixin, GapsStateMixin, _PhaseStateMixin):
         self, framework: str, achieved_tput: float, kernel_roofline_path: Any
     ) -> tuple[float, float]:
         """Resolve the (measured e2e latency, ideal latency floor) ms pair."""
+        if self.engine_contract:
+            return 0.0, 0.0  # No diffusion-derived latency or model for a native engine.
         try:
             from hyperloom.inference_optimizer import framework_registry
 
@@ -1992,6 +1997,8 @@ class SharedState(_RenderMixin, GapsStateMixin, _PhaseStateMixin):
 
     def _roofline_throughput_unit(self) -> str:
         """Return the throughput unit for roofline snapshots of this workload."""
+        if self.engine_contract:
+            return self.engine_contract.get("throughput_unit", "contract units")
         from hyperloom.inference_optimizer import framework_registry
 
         framework = str(getattr(self, "framework", "") or "").strip().lower()

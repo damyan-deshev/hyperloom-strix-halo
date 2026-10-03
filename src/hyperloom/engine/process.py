@@ -17,13 +17,13 @@ from .io import EngineError
 
 def run_logged(argv: list[str], *, cwd: Path, env: dict[str, str], log: Path, deadline: float) -> int:
     """Run one synchronous build/evaluation process; never leave known descendants running."""
-    if os.name != 'posix':
-        raise EngineError('Native engine campaigns currently require a POSIX host')
+    if os.name != "posix":
+        raise EngineError("Native engine campaigns currently require a POSIX host")
     if time.monotonic() >= deadline:
-        raise EngineError('Engine process deadline exhausted before launch')
+        raise EngineError("Engine process deadline exhausted before launch")
     log.parent.mkdir(parents=True, exist_ok=True)
     known: dict[int, int] = {}
-    with log.open('wb') as sink:
+    with log.open("wb") as sink:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
         last_scan = 0.0
         try:
@@ -41,6 +41,8 @@ def run_logged(argv: list[str], *, cwd: Path, env: dict[str, str], log: Path, de
                     proc.wait(timeout=min(0.2, remaining))
                 except subprocess.TimeoutExpired:
                     continue
+            if log.stat().st_size > 64 * 1024 * 1024:
+                raise EngineError(f'Engine command exceeded the 64 MiB log limit: {log}')
             return int(proc.returncode)
         finally:
             known.update(collect_tree([proc.pid]).members)

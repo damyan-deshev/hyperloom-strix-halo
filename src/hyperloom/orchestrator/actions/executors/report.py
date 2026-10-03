@@ -497,6 +497,7 @@ def _build_summary_dict(
         "model_path": state.model_path,
         "model_class": state.model_class,
         "framework": getattr(state, "framework", "") or "",
+        "engine_contract": dict(getattr(state, "engine_contract", None) or {}),
         "stop_reason": stop_reason,
         "stop_reason_explanation": _explain_stop_reason(stop_reason, state),
         "baseline_tput": state.baseline_tput,
@@ -593,15 +594,15 @@ def _format_md(summary: dict[str, Any]) -> str:
     lines.append("")
     # Per-framework primary metric: serving reports throughput (tok/s/GPU), scriptable xDiT reports per-image latency
     # (e2el_mean_ms).
-    from hyperloom.inference_optimizer import framework_registry
+    from hyperloom.engine.display import format_metric
 
     _fw = summary.get("framework")
     lines.append("## Throughput")
     lines.append("")
-    lines.append(f"- baseline            : `{framework_registry.format_primary_metric(_fw, summary['baseline_tput'])}`")
+    lines.append(f"- baseline            : `{format_metric(_fw, summary['baseline_tput'], engine_contract=summary.get('engine_contract'))}`")
     if cb_tput is not None:
         lines.append(
-            f"- current_best        : `{framework_registry.format_primary_metric(_fw, cb_tput)}` "
+            f"- current_best        : `{format_metric(_fw, cb_tput, engine_contract=summary.get('engine_contract'))}` "
             f"(action=`{cb.get('action', '?')}`)"
         )
     # Printed even when never validated, so the absence is stated, not implied.

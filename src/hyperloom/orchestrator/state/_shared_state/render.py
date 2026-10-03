@@ -164,10 +164,10 @@ class _RenderMixin:
             geak_pending_tag = f" ⚠ geak candidate dropped unvalidated (rebench_{geak_revalidation_status})"
         else:
             geak_pending_tag = ""
-        from hyperloom.inference_optimizer import framework_registry
+        from hyperloom.engine.display import format_metric
 
         lines = [
-            f"baseline  : {framework_registry.format_primary_metric(self.framework, self.baseline_tput)}",
+            f"baseline  : {format_metric(self.framework, self.baseline_tput, engine_contract=self.engine_contract)}",
             f"current   : {self._format_current_best_for_mission()}",
             f"gain      : validated={self.cumulative_gain_validated:.2f}%{validated_age}",
             f"stack     : {len(self.optimization_stack)} entries "
@@ -185,11 +185,11 @@ class _RenderMixin:
         """Render the ``current_best`` one-liner for the mission summary."""
         if not isinstance(self.current_best, dict) or not self.current_best:
             return "(none)"
-        from hyperloom.inference_optimizer import framework_registry
+        from hyperloom.engine.display import format_metric
 
         cb_tput = self.current_best.get("tput")
         perf = (
-            framework_registry.format_primary_metric(self.framework, cb_tput)
+            format_metric(self.framework, cb_tput, engine_contract=self.engine_contract)
             if isinstance(cb_tput, (int, float))
             else "?"
         )
@@ -540,6 +540,11 @@ class _RenderMixin:
             f"session_id={self.session_id or '(unset)'}",
             f"model={self.model_name or '(unset)'}  class={self.model_class or '(unset)'}",
         ]
+        from hyperloom.engine.display import mode_summary
+
+        engine_mode = mode_summary(self)
+        if engine_mode:
+            lines.append(engine_mode)
         # Advisory architecture profile; prompt-context only. Omitted when no profile.
         _arch_line = render_model_arch_compact(self.model_arch)
         if _arch_line:

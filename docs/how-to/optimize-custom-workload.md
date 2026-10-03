@@ -6,6 +6,10 @@ myst:
 ---
 # Optimize your own Hyperloom workload
 
+For an editable native C/C++/HIP engine with source-bound builds and optional
+derived weights, see [Native engine campaigns](optimize-native-engine.md).
+That explicit mode preserves the default custom workflow described below.
+
 Every other framework in the registry describes a workload Hyperloom knows: its
 upstream, its entrypoint, the knobs worth exploring. `--framework custom`
 describes none of that, because the workload is yours. It runs on the
