@@ -29,7 +29,7 @@ def engine_contract():
         "version": 1, "workload_id": "toy-fixed",
         "objective": {"metric": "prefill_tps", "unit": "tok/s"},
         "commands": {s: {"argv": ["true"], "timeout_s": 10} for s in ("build", "validate", "benchmark")},
-        "runtime_files": ["bin/engine"], "constraints": {"decode_tps": {"min": 2}},
+        "runtime_files": ["bin/engine"], "harness_files": ["/opt/harness/validate.py", "/opt/harness/bench.py"], "constraints": {"decode_tps": {"min": 2}},
         "reference": {"label": "comparable reference", "value": 100, "unit": "tok/s", "workload_id": "toy-fixed"},
     }
 

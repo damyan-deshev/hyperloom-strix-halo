@@ -36,6 +36,10 @@ def read_json(path: Path) -> dict[str, Any]:
         raise EngineContractError(f"invalid JSON: {path}") from exc
     if not isinstance(value, dict):
         raise EngineContractError(f"expected a JSON object: {path}")
+    try:
+        canonical_json(value)
+    except (ValueError, TypeError) as exc:
+        raise EngineContractError(f"non-finite JSON value: {path}") from exc
     return value
 
 
@@ -97,7 +101,7 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     """Validate once at ingress; return a JSON copy of the versioned contract."""
     if not isinstance(data, dict):
         raise EngineContractError("contract must be an object")
-    required = {"version", "workload_id", "objective", "commands", "runtime_files"}
+    required = {"version", "workload_id", "objective", "commands", "runtime_files", "harness_files"}
     allowed = required | {"constraints", "reference", "identity", "workload"}
     if required - set(data) or set(data) - allowed:
         raise EngineContractError(f"contract keys: missing {sorted(required - set(data))}, unknown {sorted(set(data) - allowed)}")
@@ -120,6 +124,12 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
         raise EngineContractError("runtime_files must be a non-empty list of unique relative paths")
     for output in outputs:
         relative_path(output, "runtime_files entry")
+    harness = data["harness_files"]
+    if not isinstance(harness, list) or not harness:
+        raise EngineContractError("harness_files must list the external validator and benchmark inputs")
+    for name in harness:
+        if not isinstance(name, str) or not Path(name).is_absolute() or "\x00" in name:
+            raise EngineContractError("harness_files requires absolute file paths")
     _constraints(data.get("constraints", {}))
     for key in ("identity", "workload"):
         if key in data and not isinstance(data[key], dict):

@@ -118,6 +118,8 @@ def build_report(
             "bench_config",
             "frames_per_run",
             "precision_locked",
+            "engine_candidate",
+            "engine_reference",
         ):
             if raw.get(key) is not None:
                 report[key] = raw[key]

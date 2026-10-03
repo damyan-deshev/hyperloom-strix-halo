@@ -107,6 +107,13 @@ def run_scriptable(
     profile_dir: str | None = None,
 ) -> tuple[int, str | None]:
     """Run the scriptable benchmark script."""
+    from hyperloom.inference_optimizer.engine.contract import CONTRACT_ENV
+
+    if framework == "custom" and os.environ.get(CONTRACT_ENV, "").strip():
+        from hyperloom.inference_optimizer.engine.bridge import run_engine_benchmark
+
+        env = build_scriptable_env(bench, runner_type, workspace, profile=profile, profile_dir=profile_dir)
+        return run_engine_benchmark(bench, workspace=workspace, timeout_s=timeout_s, env=env)
     script = resolve_scriptable_script(framework, runner_type, inferencex_root, bench)
     if script is None:
         name = _scriptable_script_name(framework, runner_type)
