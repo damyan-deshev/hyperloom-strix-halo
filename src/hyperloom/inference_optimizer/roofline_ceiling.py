@@ -31,6 +31,18 @@ _MI300X_PEAK_TFLOPS: dict[str, float] = {
     "fp32": 163.4,
     "float32": 163.4,
 }
+# TraceLens ships this as the Radeon 8060S max-achievable matrix roof.  It is
+# intentionally used as a conservative reference peak here too; the live
+# TraceLens arch microbenchmark can replace it with machine-local measurements.
+_RADEON8060S_REFERENCE_TFLOPS: dict[str, float] = {
+    "bf16": 59.4,
+    "bfloat16": 59.4,
+    "fp16": 59.4,
+    "float16": 59.4,
+    "fp32": 29.7,
+    "float32": 29.7,
+}
+
 _MI355X_PEAK_TFLOPS: dict[str, float] = {
     "bf16": 2516.6,
     "bfloat16": 2516.6,
@@ -65,6 +77,13 @@ HW_SPECS: dict[str, dict[str, Any]] = {
         "hbm_gb": 288.0,
         "hbm_bw_gbps": 8000.0,
         "peak_tflops": _MI355X_PEAK_TFLOPS,
+    },
+    "radeon8060s": {
+        # Strix Halo is UMA, not HBM.  These legacy field names mean usable
+        # accelerator memory capacity/bandwidth throughout the current model.
+        "hbm_gb": 128.0,
+        "hbm_bw_gbps": 256.0,
+        "peak_tflops": _RADEON8060S_REFERENCE_TFLOPS,
     },
 }
 
@@ -1161,6 +1180,11 @@ HW_SPECS_ACHIEVABLE: dict[str, dict[str, Any]] = {
         "hbm_bw_gbps": 6000.0,
         "hbm_gb": 256.0,
         "peak_tflops": _MI325X_ACHIEVABLE_TFLOPS,
+    },
+    "radeon8060s": {
+        "hbm_bw_gbps": 256.0,
+        "hbm_gb": 128.0,
+        "peak_tflops": _RADEON8060S_REFERENCE_TFLOPS,
     },
 }
 

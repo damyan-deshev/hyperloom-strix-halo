@@ -84,6 +84,13 @@ def test_resolve_sglang_env(monkeypatch, tmp_path):
     assert mp._resolve_sglang_mi300x_script_path(None) is not None
 
 
+def test_resolve_sglang_radeon8060s(monkeypatch, tmp_path):
+    script = tmp_path / "Magpie" / "scripts" / "benchmark" / "sglang_radeon8060s.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/bash\n", encoding="utf-8")
+    assert mp._resolve_sglang_radeon8060s_script_path(tmp_path) == script
+
+
 def test_resolve_sglang_mi355x(monkeypatch, tmp_path):
     script = tmp_path / "Magpie" / "scripts" / "benchmark" / "sglang_mi355x.sh"
     script.parent.mkdir(parents=True)

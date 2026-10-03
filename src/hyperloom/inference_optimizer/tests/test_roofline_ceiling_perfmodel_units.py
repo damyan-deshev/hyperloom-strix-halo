@@ -149,6 +149,13 @@ def test_perfmodel_decode_sits_between_its_own_memory_and_compute_ceilings():
     assert out.bound_kind == slower
 
 
+def test_perfmodel_has_radeon8060s_trace_lens_reference_roof():
+    out = _perfmodel(gpu_type="radeon8060s")
+    assert out is not None
+    assert out.hbm_bw_gbps == pytest.approx(256.0)
+    assert out.peak_achievable_tflops == pytest.approx(59.4)
+
+
 def test_perfmodel_uses_vendor_peak_when_achievable_spec_is_absent():
     out = _perfmodel(gpu_type="mi355x")
 

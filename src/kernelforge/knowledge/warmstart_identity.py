@@ -24,6 +24,9 @@ _GPU_ISA = {
     "mi325x": "gfx942",
     "mi355x": "gfx950",
     "amd_instinct_mi355x": "gfx950",
+    "radeon8060s": "gfx1151",
+    "radeon_8060s": "gfx1151",
+    "strix_halo": "gfx1151",
 }
 
 

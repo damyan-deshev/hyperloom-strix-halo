@@ -178,6 +178,15 @@ def _resolve_sglang_mi355x_script_path(
     return _resolve_component_path(magpie_dir, "MAGPIE_PATH", "Magpie", "scripts", "benchmark", "sglang_mi355x.sh")
 
 
+def _resolve_sglang_radeon8060s_script_path(
+    magpie_dir: Path | str | None,
+) -> Path | None:
+    """Resolve Magpie's qualified SGLang Radeon 8060S/gfx1151 script."""
+    return _resolve_component_path(
+        magpie_dir, "MAGPIE_PATH", "Magpie", "scripts", "benchmark", "sglang_radeon8060s.sh"
+    )
+
+
 def _resolve_inferencex_benchmark_lib(
     inferencex_dir: Path | str | None,
 ) -> Path | None:
@@ -575,6 +584,11 @@ def _apply_remote_trust_patch_atomic(src: Path) -> bool:
     return True
 
 
+def _has_unconditional_local_trust(text: str) -> bool:
+    """Whether the local benchmark client already passes ``--trust-remote-code``."""
+    return bool(re.search(r"--result-dir[^\n]*\\\n\s*--trust-remote-code", text))
+
+
 def _is_sglang_client_trust_patched(src: Path) -> bool:
     """Return whether an SGLang script's client paths already carry trust gating."""
     try:
@@ -582,7 +596,7 @@ def _is_sglang_client_trust_patched(src: Path) -> bool:
     except OSError:
         return False
     remote_ok = "magpie_run_benchmark_serving_remote_direct trust" in text
-    local_ok = _LOCAL_TRUST_SENTINEL in text or _LOCAL_PATH_MARKER not in text
+    local_ok = _LOCAL_TRUST_SENTINEL in text or _has_unconditional_local_trust(text) or _LOCAL_PATH_MARKER not in text
     return remote_ok and local_ok
 
 
@@ -609,7 +623,11 @@ def _apply_sglang_client_trust_patch_atomic(src: Path) -> bool:
             1,
         )
 
-    if _LOCAL_TRUST_SENTINEL not in patched and _LOCAL_PATH_MARKER in patched:
+    if (
+        _LOCAL_TRUST_SENTINEL not in patched
+        and not _has_unconditional_local_trust(patched)
+        and _LOCAL_PATH_MARKER in patched
+    ):
         if _LOCAL_TRUST_ARGS_LEGACY_BLOCK not in patched or _LOCAL_CLIENT_LEGACY_BLOCK not in patched:
             log.warning(
                 "_magpie_patcher: local benchmark client block not found "
@@ -648,12 +666,13 @@ def ensure_client_trust_compat(magpie_dir: Path | str | None = None) -> bool:
         for s in (
             _resolve_sglang_mi300x_script_path(magpie_dir),
             _resolve_sglang_mi355x_script_path(magpie_dir),
+            _resolve_sglang_radeon8060s_script_path(magpie_dir),
         )
         if s is not None
     ]
     if not scripts:
         log.info(
-            "_magpie_patcher: no SGLang MI300X/MI355X script resolved — skipping client trust patches (not applicable)",
+            "_magpie_patcher: no SGLang MI300X/MI355X/Radeon8060S script resolved — skipping client trust patches (not applicable)",
         )
         return True
     with _file_lock(_LOCK_PATH):
@@ -738,7 +757,10 @@ def magpie_scripts_patch_status(
             )
         sglang_mi300x_script = _resolve_sglang_mi300x_script_path(magpie_dir)
         sglang_mi355x_script = _resolve_sglang_mi355x_script_path(magpie_dir)
-        sglang_scripts = [s for s in (sglang_mi300x_script, sglang_mi355x_script) if s is not None]
+        sglang_radeon8060s_script = _resolve_sglang_radeon8060s_script_path(magpie_dir)
+        sglang_scripts = [
+            s for s in (sglang_mi300x_script, sglang_mi355x_script, sglang_radeon8060s_script) if s is not None
+        ]
         trust_results: list[bool] = []
         if sglang_mi300x_script is not None:
             trust_results.append(
@@ -750,7 +772,7 @@ def magpie_scripts_patch_status(
             )
         if not trust_results:
             log.info(
-                "_magpie_patcher: SGLang MI300X/MI355X scripts missing — "
+                "_magpie_patcher: SGLang MI300X/MI355X/Radeon8060S scripts missing — "
                 "skipping client trust patches (fine for reduced tests / "
                 "non-SGLang Magpie layouts)",
             )

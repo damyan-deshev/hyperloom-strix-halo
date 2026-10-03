@@ -11,6 +11,9 @@ AMD_GPU_DISPATCH_IDENTITIES: dict[str, tuple[str, int]] = {
     "mi308x": ("gfx942", 304),
     "mi325x": ("gfx942", 304),
     "mi355x": ("gfx950", 256),
+    # Ryzen AI Max+ 395 / Radeon 8060S (Strix Halo, RDNA 3.5).
+    # Keep the runner label aligned with Magpie's shipped *_radeon8060s.sh scripts.
+    "radeon8060s": ("gfx1151", 40),
 }
 
 

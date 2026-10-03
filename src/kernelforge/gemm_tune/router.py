@@ -46,10 +46,14 @@ _GPU_TYPE_TO_GFX = {
     "mi355x": "gfx950",
     "amd_instinct_mi300x": "gfx942",
     "amd_instinct_mi355x": "gfx950",
+    "radeon8060s": "gfx1151",
+    "radeon_8060s": "gfx1151",
+    "strix_halo": "gfx1151",
 }
 _GFX_TO_CANONICAL_GPU = {
     "gfx942": "mi300x",
     "gfx950": "mi355x",
+    "gfx1151": "radeon8060s",
 }
 
 # Architectures that cannot run FP4/MXFP4 GEMM (aiter requires gfx950).
@@ -292,6 +296,20 @@ def select_tuners(
 
     # Last, so it sees everything the framework branch decided and can only widen it.
     tuners.extend(_tuners_the_demand_says_are_needed(demand_report, tuners))
+
+    # Magpie's qualified gfx1151 SGLang runner deliberately disables AITER: the
+    # current CK prefill path does not compile for the qualified geometry and
+    # AITER paged decode device-asserts.  Keep every AITER-backed tuner fail-closed
+    # until a machine-local capability probe qualifies the individual operator.
+    if gfx_arch == "gfx1151" and framework in ("sglang", "vllm-aiter"):
+        reason = (
+            "AITER-backed kernel tuning is disabled on gfx1151 until a machine-local "
+            "operator probe qualifies it; Magpie's qualified Radeon 8060S SGLang "
+            "runner currently forces the Triton path and disables AITER."
+        )
+        for tuner in tuners:
+            tuner.skip_reason = reason
+            tuner.estimated_minutes = 0
 
     # Sort by priority
     tuners.sort(key=lambda t: t.priority)
