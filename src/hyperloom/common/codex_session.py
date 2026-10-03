@@ -21,6 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from hyperloom.common.codex_auth import (
+    resolve_codex_auth_mode,
+    resolve_codex_reasoning_effort,
+    scrub_codex_subscription_env,
+)
 from hyperloom.common.llm_attribution import inject_env as inject_attribution_env
 from hyperloom.common.llm_config import LLMConfigError, resolve_openai_client_config
 from hyperloom.common.llm_headers import parse_custom_headers
@@ -661,6 +666,8 @@ class CodexSession:
         base_url_env: str = "OPENAI_BASE_URL",
         codex_bin: str = "",
         env: dict[str, str] | None = None,
+        auth_mode: str = "",
+        reasoning_effort: str = "",
         component: str = "",
         operation: str = "",
     ) -> None:
@@ -673,6 +680,10 @@ class CodexSession:
         self.base_url_env = base_url_env
         self.codex_bin = codex_bin
         self.env = env
+        self.auth_mode = auth_mode
+        self.reasoning_effort = reasoning_effort
+        self._resolved_auth_mode = ""
+        self._resolved_reasoning_effort = ""
         self.component = component
         self.operation = operation
         self._stack: contextlib.AsyncExitStack | None = None
@@ -723,10 +734,24 @@ class CodexSession:
                 "but the capability probe failed; refusing to fall back to bypass"
             )
 
-        provider_config = _resolve_codex_provider_config(
-            api_key_env=self.api_key_env,
-            base_url_env=self.base_url_env,
-            source=effective_env,
+        try:
+            auth_mode = resolve_codex_auth_mode(self.auth_mode or None, env=effective_env)
+            reasoning_effort = resolve_codex_reasoning_effort(
+                self.reasoning_effort or None,
+                auth_mode=auth_mode,
+                env=effective_env,
+            )
+        except ValueError as exc:
+            raise CodexSessionUnavailableError(str(exc)) from exc
+
+        provider_config = (
+            _resolve_codex_provider_config(
+                api_key_env=self.api_key_env,
+                base_url_env=self.base_url_env,
+                source=effective_env,
+            )
+            if auth_mode == "gateway"
+            else CodexProviderConfig(overrides=())
         )
         sdk = load_codex_sdk()
         sandbox = codex_sandbox(
@@ -739,20 +764,25 @@ class CodexSession:
             *provider_config.overrides,
             *_writable_root_overrides(self.writable_roots),
         )
-        # The client is entered inside the CODEX_HOME context so unwinding closes the client first and only then
-        # removes the state it writes.
+        # Gateway sessions keep the historical disposable CODEX_HOME because their
+        # provider config is entirely session-owned. Subscription sessions must do
+        # the opposite: leave CODEX_HOME pointing at the operator's official Codex
+        # login so the CLI owns token refresh and account state.
         stack = contextlib.AsyncExitStack()
         try:
-            codex_home = stack.enter_context(
-                _private_codex_home(
-                    cwd=self.cwd,
-                    writable_roots=self.writable_roots,
-                    source=effective_env,
+            if auth_mode == "gateway":
+                codex_home = stack.enter_context(
+                    _private_codex_home(
+                        cwd=self.cwd,
+                        writable_roots=self.writable_roots,
+                        source=effective_env,
+                    )
                 )
-            )
-            child_env = effective_env.copy()
-            child_env.update(provider_config.env_additions)
-            child_env["CODEX_HOME"] = str(codex_home)
+                child_env = effective_env.copy()
+                child_env.update(provider_config.env_additions)
+                child_env["CODEX_HOME"] = str(codex_home)
+            else:
+                child_env = scrub_codex_subscription_env(effective_env)
             config = sdk.CodexConfig(
                 codex_bin=self.codex_bin or None,
                 config_overrides=config_overrides,
@@ -772,6 +802,8 @@ class CodexSession:
         self._sdk = sdk
         self._sandbox = sandbox
         self._client = client
+        self._resolved_auth_mode = auth_mode
+        self._resolved_reasoning_effort = reasoning_effort
 
     def reset_thread(self) -> None:
         """Drop the open conversation; the next turn opens a fresh thread."""
@@ -793,14 +825,16 @@ class CodexSession:
         if self._client is None or self._sdk is None:
             raise CodexSessionError("Codex session is not started; call start() first")
         if self._thread is None:
-            self._thread = await self._client.thread_start(
-                approval_mode=self._sdk.ApprovalMode.deny_all,
-                cwd=str(self.cwd),
-                developer_instructions=self.developer_instructions,
-                model=self.model,
-                model_provider=CODEX_PROVIDER_NAME,
-                sandbox=self._sandbox,
-            )
+            options: dict[str, Any] = {
+                "approval_mode": self._sdk.ApprovalMode.deny_all,
+                "cwd": str(self.cwd),
+                "developer_instructions": self.developer_instructions,
+                "model": self.model,
+                "sandbox": self._sandbox,
+            }
+            if self._resolved_auth_mode == "gateway":
+                options["model_provider"] = CODEX_PROVIDER_NAME
+            self._thread = await self._client.thread_start(**options)
             self._thread_id = str(getattr(self._thread, "id", "") or "")
         return self._thread
 
@@ -823,6 +857,7 @@ class CodexSession:
                 prompt,
                 approval_mode=self._sdk.ApprovalMode.deny_all,
                 cwd=str(self.cwd),
+                effort=self._resolved_reasoning_effort,
                 model=self.model,
                 output_schema=output_schema,
                 sandbox=self._sandbox,
@@ -864,6 +899,8 @@ async def run_codex_turn(
     codex_bin: str = "",
     output_schema: dict[str, Any] | None = None,
     env: dict[str, str] | None = None,
+    auth_mode: str = "",
+    reasoning_effort: str = "",
     component: str = "",
     operation: str = "",
 ) -> CodexSessionResult:
@@ -878,6 +915,8 @@ async def run_codex_turn(
         base_url_env=base_url_env,
         codex_bin=codex_bin,
         env=env,
+        auth_mode=auth_mode,
+        reasoning_effort=reasoning_effort,
         component=component,
         operation=operation,
     )

@@ -29,6 +29,8 @@ _CODEX_ENV = (
     "LLM_GATEWAY_KEY",
     "CODEX_HOME",
     "HYPERLOOM_CODEX_SANDBOX_MODE",
+    "HYPERLOOM_CODEX_AUTH_MODE",
+    "HYPERLOOM_CODEX_REASONING_EFFORT",
     "HYPERLOOM_RUNTIME_DIR",
 )
 
@@ -1257,6 +1259,40 @@ def test_normalize_codex_usage_accepts_a_plain_mapping():
         "reasoning_output_tokens": 0,
     }
 
+
+
+
+@pytest.mark.asyncio
+async def test_subscription_session_uses_operator_codex_home_and_no_custom_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    record = _install_fake_sdk(monkeypatch)
+    monkeypatch.setattr(cs, "_probe_codex_sandbox_capability", lambda **_kwargs: True)
+    codex_home = tmp_path / "operator-codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("opaque-official-runtime-state", encoding="utf-8")
+    env = {
+        "CODEX_HOME": str(codex_home),
+        "OPENAI_API_KEY": "must-not-reach-subscription-child",
+        "OPENAI_BASE_URL": "https://gateway.invalid/v1",
+    }
+    async with cs.CodexSession(
+        cwd=tmp_path / "workspace",
+        model="gpt-5.6-sol",
+        env=env,
+        auth_mode="subscription",
+        reasoning_effort="max",
+    ) as session:
+        await session.turn("hi", timeout_sec=1)
+
+    child_env = record["config"].kwargs["env"]
+    assert child_env["CODEX_HOME"] == str(codex_home)
+    assert "OPENAI_API_KEY" not in child_env
+    assert "OPENAI_BASE_URL" not in child_env
+    assert "model_provider" not in record["thread_options"]
+    assert record["turn_options"]["effort"] == "max"
+    assert codex_home.is_dir()
+    assert (codex_home / "auth.json").read_text(encoding="utf-8") == "opaque-official-runtime-state"
 
 def test_normalize_codex_usage_carries_the_window_the_provider_reports():
     """Keep the window Codex states for this model, beside the counts it states."""

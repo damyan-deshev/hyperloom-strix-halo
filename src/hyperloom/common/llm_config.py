@@ -183,16 +183,22 @@ def anthropic_agent_credentialed(env: Mapping[str, str] | None = None) -> bool:
 
 
 def openai_agent_credentialed(env: Mapping[str, str] | None = None) -> bool:
-    """True when the OpenAI side can authenticate an agent CLI run.
+    """True when Codex can authenticate an agent run.
 
-    ``OPENAI_API_KEY`` is the only name that authenticates one, which is the
-    same name :mod:`hyperloom.common.codex_session` resolves and the same one
-    ``_validate_credentials`` admits a run on. A bare ``OPENAI_BASE_URL`` with
-    it unset is an endpoint hint, not a credential, and treating the URL alone
-    as configured is what sends an unauthenticated Codex run.
+    API-backed deployments still use ``OPENAI_API_KEY``.  In addition, the
+    official Codex CLI/SDK can authenticate from a ChatGPT subscription login
+    in ``CODEX_HOME``.  We only test for that state file here; Hyperloom never
+    reads or copies its credential contents.
     """
     source = env if env is not None else os.environ
-    return bool((source.get("OPENAI_API_KEY") or "").strip())
+    if (source.get("OPENAI_API_KEY") or "").strip():
+        return True
+    from hyperloom.common.codex_auth import resolve_codex_auth_mode, codex_subscription_state_present
+
+    try:
+        return resolve_codex_auth_mode(env=source) == "subscription" and codex_subscription_state_present(source)
+    except ValueError:
+        return False
 
 
 def is_anthropic_only(env: Mapping[str, str] | None = None) -> bool:
