@@ -206,12 +206,14 @@ def _build_proposal_scorer(
     """Construct the advisory specialist-proposal scorer, or ``None``."""
     if not getattr(args, "proposal_scoring", False):
         return None
-    if llm_config.is_anthropic_only():
-        # ProposalScorer is OpenAI-compatible only.
-        return None
-    raw = getattr(args, "proposal_scorer_models", None)
     auth_mode = resolve_codex_auth_mode(str(getattr(args, "codex_auth", "") or "") or None)
     subscription = auth_mode == "subscription"
+    if llm_config.is_anthropic_only() and not subscription:
+        # The legacy gateway scorer needs an OpenAI-compatible endpoint.  A
+        # Codex subscription is a valid OpenAI-side agent route even when an
+        # Anthropic credential is also present, so do not suppress it here.
+        return None
+    raw = getattr(args, "proposal_scorer_models", None)
     if raw is None:
         models = (str(getattr(args, "codex_model", "") or llm_config.DEFAULT_CODEX_MODEL),) if subscription else tuple(DEFAULT_SCORER_MODELS)
     else:
