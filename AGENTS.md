@@ -8,6 +8,11 @@ SPDX-License-Identifier: MIT
 The authoring contract for anyone (human or AI) changing this repo: **how to make a
 change land cleanly.**
 
+This private fork uses direct delivery: commit validated changes and merge them into
+`main` by default. Do not create pull requests unless the user explicitly requests one.
+The authoring and validation rules below still apply; when there is no PR, record the
+observable change and verification in the commit message instead of a PR description.
+
 Hyperloom is an autonomous agentic system that optimizes end-to-end LLM inference on AMD
 GPUs (host code and GPU kernels). A Python Coordinator drives an iterative
 Think → Decide → Implement → Benchmark loop, delegating to LLM roles and programmatic
