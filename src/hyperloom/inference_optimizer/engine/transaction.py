@@ -37,8 +37,6 @@ def accepted_comparison(state: Any, session: Path, measurement: dict[str, Any], 
     ).strip()
     if settlement.get("source_commit") != source_commit:
         raise EngineContractError("native adoption source HEAD differs from accepted commit")
-    if artifacts.inventory(Path(state.framework_repo_path), source=True)["sha256"] != manifest["source"]["sha256"]:
-        raise EngineContractError("native adoption source bytes differ from qualified build")
     if number(objective, "adopted objective", positive=True) != manifest["objective"]:
         raise EngineContractError("native adopted objective differs from qualified measurement")
     proof = manifest["performance"]

@@ -56,9 +56,11 @@ def bind_session(state: Any, session_dir: Path) -> None:
     from .acceptance import recover
     from .transaction import recover_export
 
-    recover(state, Path(session_dir).resolve())
+    recovered_acceptance = recover(state, Path(session_dir).resolve())
     recovered = recover_export(Path(session_dir).resolve(), contract)
-    if recovered and getattr(state, "stop_reason", "") == "engine_artifact_settlement_incomplete":
+    if (recovered_acceptance is not None or recovered) and getattr(
+        state, "stop_reason", ""
+    ) == "engine_artifact_settlement_incomplete":
         state.set_stop_reason("")
         state.save(session_dir)
 

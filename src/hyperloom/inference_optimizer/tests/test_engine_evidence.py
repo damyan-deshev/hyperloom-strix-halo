@@ -560,13 +560,19 @@ async def test_strict_latency_budget_is_enforced_before_source_commit(strict_toy
     )
 
 
-def test_accepted_matched_keep_survives_stale_scalar_writeback(strict_toy, monkeypatch):
+@pytest.mark.parametrize("candidate_value", [90, 80])
+def test_accepted_matched_keep_survives_stale_scalar_writeback(strict_toy, monkeypatch, candidate_value):
     from hyperloom.orchestrator.loop.coordinator import Coordinator
     from hyperloom.orchestrator.state.shared_state import SharedState
 
     monkeypatch.delenv("HYPERLOOM_AGENTX", raising=False)
     monkeypatch.delenv("HYPERLOOM_PERF_METRIC", raising=False)
     source = strict_toy["source"]
+    if candidate_value == 80:
+        strict_toy["contract"]["qualification"]["minimum_gain_pct"] = 0
+        artifacts.write_json(strict_toy["contract_path"], strict_toy["contract"])
+    (source / "README.md").write_text("baseline notes")
+    subprocess.run(["git", "-C", str(source), "add", "README.md"], check=True)
     (source / "engine.c").write_text(C_SOURCE.replace('puts("10")', 'puts("80")'))
     subprocess.run(
         [
@@ -584,7 +590,9 @@ def test_accepted_matched_keep_survives_stale_scalar_writeback(strict_toy, monke
         check=True,
     )
     _measurement(strict_toy)
-    (source / "engine.c").write_text(C_SOURCE.replace('puts("10")', 'puts("90")'))
+    (source / "engine.c").write_text(
+        C_SOURCE.replace('puts("10")', f'puts("{candidate_value}")') + "\n// accepted refactor\n"
+    )
     assert execute(strict_toy)[0] == 0
     raw = result(strict_toy)
     c = Coordinator.__new__(Coordinator)
@@ -604,7 +612,7 @@ def test_accepted_matched_keep_survives_stale_scalar_writeback(strict_toy, monke
         "engine_performance": raw["engine_performance"],
         "e2el_mean_ms": 1,
     }
-    assert c._lift_to_current_best("integrate_patch", 90, bv) is False
+    assert c._lift_to_current_best("integrate_patch", candidate_value, bv) is False
     subprocess.run(
         [
             "git",
@@ -629,15 +637,22 @@ def test_accepted_matched_keep_survives_stale_scalar_writeback(strict_toy, monke
         task_id="keep",
         source_commit=commit,
     )
+    # Integration restores unrelated user edits after committing the accepted tree.
+    (source / "README.md").write_text("restored operator notes")
     c.shared_state.latency_budget_ms = 0.5
-    assert c._lift_to_current_best("integrate_patch", 90, bv) is False
+    assert c._lift_to_current_best("integrate_patch", candidate_value, bv) is False
     c.shared_state.latency_budget_ms = 0
-    assert c._lift_to_current_best("integrate_patch", 90, bv) is True
-    assert c.shared_state.current_best["tput"] == 90
+    assert c._lift_to_current_best("integrate_patch", candidate_value, bv) is True
+    assert c.shared_state.current_best["tput"] == candidate_value
     assert c.shared_state.current_best["engine_candidate"] == raw["engine_candidate"]
-    assert c._lift_to_current_best("integrate_patch", 90, bv) is True
+    assert c._lift_to_current_best("integrate_patch", candidate_value, bv) is True
     assert len(c.shared_state.optimization_stack) == 1
-    recovered = {"status": "kept", "specialist_task_id": "candidate", "output_throughput": 90, "bench_result": bv}
+    recovered = {
+        "status": "kept",
+        "specialist_task_id": "candidate",
+        "output_throughput": candidate_value,
+        "bench_result": bv,
+    }
     assert c._replay_keep_from_result("integrate_patch", recovered) is False
     assert len(c.shared_state.optimization_stack) == 1
 
@@ -659,3 +674,61 @@ def test_republished_manifest_cannot_replace_the_published_release_identity(toy)
     artifacts.write_json(kit / "release.json", manifest)
     with pytest.raises(EngineContractError, match="published SHA-256"):
         artifacts.settle_receipt(receipt, **kwargs)
+
+
+def test_successful_source_acceptance_recovery_clears_export_failure_stop(toy, monkeypatch):
+    from hyperloom.inference_optimizer.engine.session import bind_session
+
+    source = toy["source"]
+
+    def git(*argv):
+        return subprocess.check_output(["git", "-C", str(source), *argv], text=True).strip()
+
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@invalid")
+    git("commit", "-qm", "baseline")
+    (source / "engine.c").write_text(C_SOURCE.replace('puts("10")', 'puts("20")'))
+    assert execute(toy)[0] == 0
+    receipt = result(toy)["engine_candidate"]
+    pending = {
+        "task_id": "crash",
+        "framework_source_root": str(source),
+        "patches": ["engine.c"],
+        "recovery": {
+            "version": 1,
+            "phase": "applied",
+            "root": str(toy["session"] / "restore"),
+            "git_head": git("rev-parse", "HEAD"),
+        },
+    }
+    state = SimpleNamespace(
+        engine_contract=toy["contract"],
+        framework="custom",
+        tp=1,
+        framework_repo_path=str(source),
+        pending_integrate=pending,
+        stop_reason="engine_artifact_settlement_incomplete",
+        save=lambda _path: None,
+    )
+    state.set_stop_reason = lambda reason: setattr(state, "stop_reason", reason)
+    acceptance.prepare(
+        state=state,
+        session=toy["session"],
+        source=source,
+        receipt=receipt,
+        outcome={"status": "kept", "output_throughput": 20},
+        paths=["engine.c"],
+    )
+    git("add", "engine.c")
+    git("commit", "-qm", "accepted")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            release, "create_kit", lambda **_kwargs: (_ for _ in ()).throw(OSError("simulated export failure"))
+        )
+        with pytest.raises(OSError):
+            acceptance.recover(state, toy["session"])
+    assert state.stop_reason == "engine_artifact_settlement_incomplete"
+    bind_session(state, toy["session"])
+    assert state.stop_reason == ""
+    assert not (toy["session"] / transaction.PENDING_EXPORT).exists()
+    assert artifacts.read_json(toy["session"] / "engine_active.json")["receipt"] == receipt

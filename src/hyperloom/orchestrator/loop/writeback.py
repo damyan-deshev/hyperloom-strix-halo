@@ -3195,7 +3195,7 @@ class WritebackCollaborator(CoordinatorCollaborator):
         )
         if not prebaseline_enablement:
             graded = resolve_graded_comparison(self.shared_state, cand_source)
-            if native_adoption and graded.comparable and not graded.graded_on_intvty:
+            if native_adoption and graded.comparable:
                 from hyperloom.inference_optimizer.engine.transaction import accepted_comparison
                 from hyperloom.inference_optimizer.engine.contract import EngineContractError
 
@@ -3204,15 +3204,16 @@ class WritebackCollaborator(CoordinatorCollaborator):
                 except (EngineContractError, OSError, subprocess.SubprocessError) as exc:
                     log.warning("native current_best held: accepted receipt could not be verified (%s)", exc)
                     return False
-                graded = replace(
-                    graded,
-                    reference=confirmed["baseline_objective"],
-                    candidate=confirmed["objective"],
-                    verdict=VERDICT_KEEP,
-                    veto_reason=latency_veto_reason(
-                        bv.get("e2el_mean_ms"), float(getattr(self.shared_state, "latency_budget_ms", 0.0) or 0.0)
-                    ),
-                )
+                if not graded.graded_on_intvty:
+                    graded = replace(
+                        graded,
+                        reference=confirmed["baseline_objective"],
+                        candidate=confirmed["objective"],
+                        verdict=VERDICT_KEEP,
+                        veto_reason=latency_veto_reason(
+                            bv.get("e2el_mean_ms"), float(getattr(self.shared_state, "latency_budget_ms", 0.0) or 0.0)
+                        ),
+                    )
             if not graded.comparable:
                 # AgentX sessions fail closed when the interactivity axis could
                 # not apply. The output figure on a degraded pair is diagnostic
@@ -3240,7 +3241,7 @@ class WritebackCollaborator(CoordinatorCollaborator):
                     graded.tput_candidate,
                 )
                 return False
-            if graded.reference > 0 and graded.candidate <= graded.reference:
+            if not native_adoption and graded.reference > 0 and graded.candidate <= graded.reference:
                 log.info(
                     "current_best held at %.1f %s: %s winner measured %.1f (no lift)",
                     graded.reference,
