@@ -245,7 +245,7 @@ async def _request_review(
         env=env,
         auth_mode="subscription",
         reasoning_effort=args.effort,
-        component="strix-expert-review",
+        component="critic",
         operation=args.purpose,
     )
 

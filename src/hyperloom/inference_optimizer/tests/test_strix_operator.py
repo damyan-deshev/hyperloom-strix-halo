@@ -158,6 +158,7 @@ def test_explicit_review_is_readonly_and_preserves_full_brief_and_receipt(tmp_pa
     assert calls[0]["reasoning_effort"] == "xhigh"
     assert calls[0]["sandbox_mode"] == "read-only"
     assert calls[0]["auth_mode"] == "subscription"
+    assert calls[0]["component"] == "critic"
     assert calls[0]["cwd"] == tmp_path / "source"
     brief = (tmp_path / "brief.md").read_bytes()
     assert calls[0]["prompt"] == brief.decode("utf-8")
