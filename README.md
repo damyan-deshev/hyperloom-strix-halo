@@ -1,204 +1,323 @@
-# ROCm Hyperloom
+<!--
+SPDX-FileCopyrightText: 2026 Advanced Micro Devices, Inc.
+SPDX-FileCopyrightText: 2026 Damyan Deshev
+SPDX-License-Identifier: MIT
+-->
 
-[![Tests](https://github.com/AMD-AGI/Hyperloom/actions/workflows/tests-coverage.yml/badge.svg)](https://github.com/AMD-AGI/Hyperloom/actions/workflows/tests-coverage.yml)
-[![Lint](https://github.com/AMD-AGI/Hyperloom/actions/workflows/lint.yml/badge.svg)](https://github.com/AMD-AGI/Hyperloom/actions/workflows/lint.yml)
-[![Version](https://img.shields.io/badge/version-1.1.3-blue)](https://github.com/AMD-AGI/Hyperloom/blob/main/pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/AMD-AGI/Hyperloom/blob/main/LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://github.com/AMD-AGI/Hyperloom/blob/main/pyproject.toml)
+# Hyperloom for Strix Halo
 
-**ROCm™ Hyperloom** is a multi-agent harness that autonomously optimizes inference
-on AMD Instinct™ GPUs. It profiles each workload, searches framework and kernel
-optimizations, validates every candidate end to end, and carries proven results
-into a recipe knowledge base — without per-model human tuning.
+**Autonomous performance engineering for the machine you actually own.**
 
-It supports text generation, image generation, and custom pipelines on vLLM,
-SGLang, and xDiT.
+This is an experimental fork of [AMD's Hyperloom](https://github.com/AMD-AGI/Hyperloom),
+starting with **Ryzen AI Max+ 395 / Radeon 8060S (`gfx1151`)**. Give the harness a
+model, an inference engine's source, real hardware, a fixed correctness contract
+and a benchmark target. The agent can then investigate, edit, compile, measure
+and KEEP/REVERT its way toward a better implementation.
 
-<p align="center"><img width="700" alt="Hyperloom architecture" src="https://raw.githubusercontent.com/AMD-AGI/Hyperloom/main/docs/images/Hyperloom_architecture.png" /></p>
+The useful output is an engine you can run, the changes that made it faster, and
+enough evidence to reproduce the result. That includes the failed experiments.
+They are often where the interesting engineering happened.
 
-## Why Hyperloom
+**Current status: a working experimental harness, with lifecycle and Codex
+subscription checks on Strix. The first real-model GPU campaign is still ahead.**
+There is no measured Qwen inference speedup to announce yet.
 
-Serving efficiency determines hardware capacity, latency, and operating cost.
-Tuning a workload across serving configuration, framework source, and GPU kernels
-has traditionally taken weeks from a scarce specialist pool, and that work
-repeats for every new model, framework release, and accelerator generation.
+## Why this fork exists
 
-Handing the same loop to an LLM is not enough. A real session runs for hundreds
-of turns, starts and stops many inference servers, and edits a serving
-framework's source tree. Left as the only source of truth, the model drifts from
-the original goal, rediscovers the same dead ends on every run, and can apply
-unsafe patches. Hyperloom is the harness around that loop: it keeps the mission
-grounded, reuses what earlier sessions already learned, and bounds what an agent
-is allowed to change.
+Local inference has an irritating gap between “the model loads” and “the model
+runs as well as it could on this hardware.” Closing it can mean changing serving
+flags, scheduling, allocation, execution graphs, native kernels or weight layouts.
+A framework tuner reaches only part of that space.
 
-## How it works
+Upstream Hyperloom already supplies a substantial part of the machinery:
+coordinator and specialist roles, profiling, framework and kernel optimization,
+benchmark handlers, KEEP/REVERT decisions and accumulated engineering knowledge.
+This fork extends that machinery toward **whole-engine source optimization** on
+Strix Halo, with stronger evidence and a practical terminal interface.
 
-A session is a closed loop: **input → optimize → validate → learn**.
+The question we want a run to answer is:
 
-```text
-PRELUDE → ENABLEMENT → FRAMEWORK_AGENT → KERNEL_AGENT → SWEEP → CLOSE
-```
+> What is the fastest correct implementation we can actually demonstrate for
+> this model, workload and machine — and what did we change to get there?
 
-After Sweep, the coordinator either closes or starts another cycle when budget
-remains, the run has not converged, and roofline analysis still shows headroom.
-A hard cycle ceiling prevents unbounded looping. A new cycle resumes at the
-framework layer from the established baseline, rather than starting over.
+A successful run identifies the best qualified candidate it explored. It cannot
+prove that nobody could write a faster engine tomorrow.
 
-| Phase | What it does |
-|-------|----------------|
-| **Prelude** | Measures a stock baseline (the anchor for every later comparison), optionally replays the closest recipe from the knowledge base, then profiles and builds a roofline so later phases know where the headroom is. |
-| **Enablement** | Makes the model run at all (serving flags through targeted rebuilds), graded on runnability and accuracy. Only entered when a baseline fails; skipped on healthy runs. |
-| **Framework optimization** | Searches serving flags, precision, attention, batching, and ranked upstream diffs. |
-| **Kernel optimization** | Delegates hot kernels to one AMD backend — [GEAK](https://github.com/AMD-AGI/GEAK) or [KernelForge](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/kernelforge/what-is-kernelforge.md) — then re-measures every accepted change end to end. Only one backend runs per phase. |
-| **Sweep** | Re-measures the accumulated stack across concurrency and sequence-length operating points. Skips itself when the validated gain has not moved. |
-| **Close** | Records why the run stopped, writes the recipe knowledge base, final report, and machine-readable session artifacts. |
+## What one run looks like
 
-Benchmarks are run by the coordinator, not by the model. A gain an agent predicts
-is logged for calibration and never decides a keep. A kernel backend's claimed
-speedup is held as unverified until Hyperloom re-measures it under the session
-protocol. Changes that fail validation are reverted; successful changes become
-the new baseline.
+The operator supplies a dedicated engine checkout, original weights and an
+external contract. The contract fixes workload cases, numerical tolerances and
+acceptance rules. The implementation is what the agent gets to change.
 
-See the [optimization loop](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/conceptual/optimization-loop.md) for the runtime
-contracts, enablement ladder, and phase allowlists.
+~~~text
+Pinned model + workload + correctness contract
+                    |
+          Qualify the actual machine
+                    |
+     Profile -> propose -> edit -> build -> optional prepare
+                    |
+      Validate -> paired measurements -> fresh confirmation
+                    |
+             Official KEEP / REVERT
+                    |
+          Next experiment, or campaign CLOSE
+                    |
+       Selected runtime + evidence + lab notebook
+~~~
 
-### Multi-agent harness
+The specialist can work across C/C++/HIP code, build recipes, scheduling,
+allocation and optional derived weights. Original weights remain unchanged.
+Correctness is checked separately from the benchmark.
 
-The Coordinator runs Orchestration and Critic turns and dispatches specialists
-when needed. Each turn is grounded in persisted session state rather than an
-automatic supervision or recovery loop:
+The coordinator rebuilds and grades source changes before acceptance. Only an
+official source KEEP publishes a new `engine_active.json`. A successful private
+experiment or newly built binary does not promote itself.
 
-| Role | When it runs | How it keeps the run on-goal |
-|------|----------------|------------------------------|
-| **Orchestration** | Every tick | Continuous planner; mission and progress are re-seeded from the state file, not from the transcript |
-| **Critic** | Every keep-or-revert | Rules on whether a change served the mission; the learning record is written from that verdict |
-| **Specialist** | Authoring only | Ephemeral. Returns a reviewed diff, not a decision |
+## What changed from upstream
 
-Risky source edits go through an isolated worktree, a unified-diff gate, a
-policy check, a Critic sign-off, and a coordinator benchmark. A rejection names
-the rule it broke so the next attempt is a fix, not a repeat.
+| Area | This fork adds |
+|---|---|
+| Strix Halo | Experimental `radeon8060s` / `gfx1151` identity, runner selection and architecture-reference roofs. |
+| Native engines | An engine specialist and external build/prepare/validate/benchmark contract covering the native source tree. |
+| Acceptance evidence | Opt-in v2 contracts with numerical cases, observed machine evidence, paired timings, fresh confirmation and per-case guardrails. |
+| Publication and recovery | Source-owned KEEP receipts, interrupted-publication recovery, coordinator adoption and preserved artifact kits. |
+| Codex subscription | Official CLI/SDK authentication through normal `codex login` and `CODEX_HOME`; explicit `auto`, `gateway` and `subscription` routes. |
+| Operator interface | `hyperloom-strix` model selection, command preview, explicit expert review and streaming terminal observation. |
 
-### Recipe knowledge base
+The native path currently targets **one node, `--tp 1`**. Existing upstream
+framework paths remain available. Their presence does not qualify every
+framework, precision or kernel backend on Radeon 8060S.
 
-Every session reads the recipe knowledge base (Recipe KB) before it starts and
-writes back when it finishes. A row stores the winning configuration, measured
-throughput, useful lessons, and failures worth remembering. Lookup relaxes one
-field at a time (model, hardware, framework, model type, architecture, framework
-version, precision) so a close match can warm-start the next run. Past failures
-are evidence in prompt context, not hard disqualifiers; what *enters* the KB is
-strict, because a bad entry outlives the run that created it.
+## What KEEP means
 
-Profiling and bottleneck analysis are backed by
-[TraceLens](https://github.com/AMD-AGI/TraceLens), with trace collection from
-[Magpie](https://github.com/AMD-AGI/Magpie) and low-level GPU tooling from
-[IntelliKit](https://github.com/AMDResearch/intellikit). Long-horizon search and
-the knowledge base are described further in
-[Arbor](https://arxiv.org/abs/2606.12563).
+Use a **version 2 engine contract** for the evidence requirements described
+here. Version 1 remains supported with its earlier acceptance semantics.
 
-## Supported features
+For v2, acceptance needs more than one attractive throughput number:
 
-| Feature | Options |
-|------|-------|
-| Workload | Text generation, image generation, and custom / scriptable pipelines |
-| Platform | MI300X, MI325X, MI355X |
-| Framework | SGLang, vLLM, xDiT |
-| Kernel language | HIP, Triton, FlyDSL |
-| Kernel backends | GEAK, KernelForge |
-| LLM backend | Claude, Codex |
+- numerical checks pass for every declared workload case;
+- actual device/toolchain identity and requested machine measurements are preserved;
+- baseline and candidate do equal work in paired, alternating-order measurements;
+- a separate confirmation command supplies fresh evidence;
+- the primary gain and latency, prefill/decode and memory guardrails hold per case;
+- the source receipt, built runtime and evidence identify the same candidate.
 
-## Get started
+The first self-comparison establishes a labeled baseline. It cannot claim an
+improvement. Profiles locate work worth investigating; benchmarks decide whether
+a change helped.
 
-| Goal | Guide |
-|------|-------|
-| Set up Hyperloom and run a demo | [Quickstart](https://github.com/AMD-AGI/Hyperloom/blob/main/examples/README.md) |
-| Launch and monitor an optimization | [Run an optimization](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/how-to/optimize.md) |
-| Select subscription models and follow Strix agent activity | [Strix terminal interface](docs/reference/strix-operator.md) |
-| Understand the algorithm | [Optimization loop](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/conceptual/optimization-loop.md) |
+The engine and external harness are trusted local code. Sealing and hashing
+their inputs establishes integrity at declared boundaries; it does not provide
+an OS sandbox or make an oracle independent by itself. The adapter must execute
+its reset, timing and correctness protocols honestly.
 
-```bash
-python -m hyperloom.inference_optimizer.cli optimize
-```
+Details: [native engine contracts and replay](docs/reference/native-engine-harness.md).
 
-## Documentation
+## What you get at the end
 
-| Topic | Link |
-|-------|------|
-| ROCm Docs | [Hyperloom](https://rocm.docs.amd.com/projects/hyperloom/en/latest/index.html) |
-| Authentication and credentials | [Authentication & credentials](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/reference/authentication.md) |
-| Environment variables | [Environment variables](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/reference/environment-variables.md) |
-| Components | [Components](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/components/index.md) |
-| Compatibility | [Compatibility matrix](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/compatibility.rst) |
-| Troubleshooting | [Troubleshooting](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/reference/troubleshooting.md) |
-| Operations | [Operations & self-hosting](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/reference/operations.md) |
-| Session output schema | [`session_breakdown.json`](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/reference/session-breakdown.md) |
+KEEP publishes a versioned artifact kit. Normal campaign CLOSE also exports the
+preserved attempts, including failures after the last KEEP. A kit can contain:
 
-## File issues and feedback
+- source snapshot, Git history and the accepted changes;
+- built runtime and declared derived artifacts;
+- sealed contract, external harness and build/preparation recipes;
+- numerical results, measurements, profiles and stage logs;
+- candidate identities, hashes and the acceptance history;
+- a generated **`LAB_NOTEBOOK.md`** connecting experiments to outcomes.
 
-If you encounter problems or bugs while running Hyperloom, open an
-[issue](https://github.com/AMD-AGI/Hyperloom/issues/new/choose), or send
-feedback through the
-[beta survey](https://www.feedback.amd.com/se/5A1E27D2004A9E15).
+Original model weights remain external and are checked against their recorded
+identity. Compiler, GPU/runtime libraries and harness dependencies remain
+declared requirements for replay.
+
+~~~bash
+python -m hyperloom.inference_optimizer.engine.release verify KIT --model ORIGINAL_MODEL
+python -m hyperloom.inference_optimizer.engine.release validate KIT --model ORIGINAL_MODEL --workspace REPLAY
+python -m hyperloom.inference_optimizer.engine.release rebuild KIT --model ORIGINAL_MODEL --workspace REBUILD
+~~~
+
+`verify` checks packaged bytes. `validate` runs the packaged runtime against its
+numerical oracle. `rebuild` creates a fresh workspace, rebuilds/prepares and
+validates again. Preserve the published root manifest hash outside the kit and
+supply it with `--manifest-sha256`.
+
+Several incremental KEEPs are not a substitute for measuring the original and
+final engines together. That final comparison still belongs in the real
+campaign's qualification. Kits do not imply bit-identical rebuilds, complete
+dependency closure or live service deployment.
+
+## Start with the terminal
+
+The tested development environment uses **Python 3.12**. A real Strix campaign
+also needs a gfx1151-capable ROCm/toolchain, the chosen engine's build dependencies
+and an independently validated model/workload adapter.
+
+Install Python dependencies in a project virtual environment:
+
+~~~bash
+git clone https://github.com/damyan-deshev/hyperloom-strix-halo.git
+cd hyperloom-strix-halo
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[runtime]"
+~~~
+
+Install the [official Codex CLI](https://github.com/openai/codex) if you do not
+already use it, then complete its normal ChatGPT login:
+
+~~~bash
+codex login
+codex login status
+hyperloom-strix show
+hyperloom-strix models
+~~~
+
+Routine Strix roles default to **`gpt-6.1-sol` / `xhigh` (Extra high)**.
+`models` queries your login's current catalog; availability is account-dependent.
+Choose another routine agent with `--agent-model MODEL --effort LEVEL`. The
+inference model being optimized is the separate `--model` argument.
+
+**Astra is explicit expert escalation.** Routine campaigns refuse an Astra model.
+For a significant review, supply the full brief and a read-only source tree:
+
+~~~bash
+hyperloom-strix review \
+  --purpose important-review --brief /reviews/brief.md \
+  --source /work/engine --output /reviews/result
+~~~
+
+This defaults to `gpt-6-astra` / `xhigh` and preserves the brief, report and
+model/effort/usage receipt. `--purpose architecture` selects the other expert
+purpose. A routine run never invokes this command automatically.
+
+Subscription mode delegates authentication to the official runtime. Hyperloom
+does not copy OAuth credentials, and strips API-routing variables from its
+subscription children to prevent a silent API-billing fallback. The general
+optimizer retains the explicit gateway route.
+
+### Preview a campaign
+
+These are illustrative paths. The checkout, weights and contract must already
+exist; the contract and external harness must be outside the mutable engine tree.
+
+~~~bash
+export HYPERLOOM_BENCHMARK_BACKEND=bypass
+hyperloom-strix run --dry-run -- \
+  --framework custom --framework-path /work/engine \
+  --engine-contract /contracts/engine-v2.json \
+  --model /models/original-checkpoint \
+  --gpu-type radeon8060s --tp 1 \
+  --session-dir /runs/first --max-hours 3
+~~~
+
+The preview prints role routing and the exact command without a model request,
+build or GPU work. Remove `--dry-run` after qualifying the adapter and machine.
+A real launch checks the selected agent model/effort against the subscription
+catalog. Choose the wall budget for your experiment.
+
+In another terminal:
+
+~~~bash
+hyperloom-strix watch /runs/first
+~~~
+
+The observer consumes the **official Codex SDK/CLI stream over stdio**: model
+message deltas, tool inputs/results, command output, public reasoning summaries
+and usage. The viewer follows records with a 0.5-second polling interval.
+`--once` replays and exits; `--from-now` skips old records; Ctrl-C stops the viewer
+alone. Provider-omitted summaries or shortened outputs cannot be reconstructed.
+
+Start with the [compiled CPU fixture](examples/native-engine/README.md) to check
+build/oracle/artifact plumbing without an account or GPU. Then read the
+[native launch guide](docs/how-to/optimize-native-engine.md) and
+[Strix operator reference](docs/reference/strix-operator.md).
+
+## What has actually been checked
+
+The fork has been built and exercised on a Fedora Strix Halo host and on macOS
+for portable CPU paths. Checks establish:
+
+- real Codex subscription requests through the installed SDK;
+- Sol 6.1 / Extra high requests with terminal tools and public reasoning-summary deltas;
+- 302 affected operator tests passing on each host;
+- a genuine gfx1151 HIP device ELF from a compile-only probe;
+- a compiled C fixture with an independent oracle, KEEP/REVERT tests, artifact
+  relocation, packaged-runtime validation and rebuild/revalidation.
+
+The full regression suites are **not green**: broader failures have reproduced
+on preceding/imported baselines. Focused checks qualify affected paths; they do
+not certify every inherited feature.
+
+The next gate is measured gfx1151/TraceLens qualification under controlled
+competing load, then a fixed-workload real-model campaign. The intended first
+model is Qwen3.8-Flash-Next. Its engine adapter, oracle, tokenizer/sampling,
+cache/continuation and speculation contract still need qualification. The CPU
+fixture and compile-only HIP probe establish neither a complete inference-engine
+GPU build nor a Qwen performance result.
+
+Persistent derived-weight formats and prepack caches should follow evidence
+that layout/preparation is the next bottleneck. The current runner builds fresh
+candidates and preserves their artifacts.
+
+## Reference engines and components
+
+Halogen on Strix and Splash on Mac are external performance references. They can
+suggest engineering hypotheses and useful targets. Comparisons require matched
+model identity, quality, workload, cache state, hardware/power settings and
+metric definitions. Their published numbers do not decide KEEP or prescribe
+this harness's architecture.
+
+Important building blocks already exist in the AMD ecosystem:
+
+- [Magpie](https://github.com/AMD-AGI/Magpie) has Radeon 8060S runners.
+- [TraceLens](https://github.com/AMD-AGI/TraceLens) has gfx1151 profile/roofline support.
+- [AITER](https://github.com/ROCm/aiter) has experimental gfx1151 paths; coverage
+  remains operation/backend-dependent.
+- [GEAK](https://github.com/AMD-AGI/GEAK) and bundled KernelForge supply upstream
+  kernel-engineering machinery.
+
+Architecture-reference roofs remain labeled until replaced by machine
+measurements. Owning components should carry their platform fixes.
+
+## Where to go next
+
+| Question | Start here |
+|---|---|
+| Select models and follow a run? | [Strix terminal interface](docs/reference/strix-operator.md) |
+| Connect an engine? | [Native engine guide](docs/how-to/optimize-native-engine.md) |
+| Understand acceptance and replay? | [Contract and artifact kits](docs/reference/native-engine-harness.md) |
+| Test without a GPU? | [Native CPU fixture](examples/native-engine/README.md) |
+| Understand the coordinator? | [Optimization loop](docs/conceptual/optimization-loop.md) |
+| Route credentials? | [Authentication](docs/reference/authentication.md) |
+| Change this fork? | [AGENTS.md](AGENTS.md) and [contribution guide](CONTRIBUTING.md) |
+
+Fork-specific issues belong in [this repository](https://github.com/damyan-deshev/hyperloom-strix-halo/issues).
+The original project and broader documentation are at
+[AMD-AGI/Hyperloom](https://github.com/AMD-AGI/Hyperloom).
+
+## Licensing and attribution
+
+This is an **independent experimental fork**, maintained by
+[Damyan Deshev](https://github.com/damyan-deshev). AMD supplies the upstream
+foundation; this fork does not imply AMD endorsement.
+
+The Hyperloom code is **MIT-licensed**. The original **Copyright (c) 2026
+Advanced Micro Devices, Inc.** notice and full permission text remain in
+[LICENSE](LICENSE). Fork additions are also MIT unless a file states otherwise.
+
+Bundled reference kernels and source-patch context retain their own licenses,
+including **Apache-2.0** and **Apache-2.0 AND MIT**. Origins and exceptions are
+documented in [THIRD_PARTY.md](THIRD_PARTY.md), with machine-readable annotations
+in [REUSE.toml](REUSE.toml) and full texts in [LICENSES/](LICENSES/). Built wheels
+include these notices and texts; their combined license expression is
+`MIT AND Apache-2.0`.
+
+Codex, Claude and other external tools have their own terms. The harness's
+license does not relicense engines, model weights or dependencies you supply;
+their terms continue to apply to exported source, binaries and derived weights.
+Hardware and product names identify their respective owners.
 
 ---
 
-## Developer entry points
-
-- Runtime package: `src/hyperloom/`
-- Contributor & AI authoring contract: [`AGENTS.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/AGENTS.md)
-- Main agent instructions: [`src/hyperloom/inference_optimizer/SKILL.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/src/hyperloom/inference_optimizer/SKILL.md)
-- CLI entry point: `python -m hyperloom.inference_optimizer.cli optimize`
-- Operator tools: `python -m hyperloom.inference_optimizer.tools.*`
-- Compute-partition sweep: `python3 scripts/partition_mode_sweep.py` — sets each
-  AMD partition mode (`SPX`/`DPX`/`QPX`/`CPX`) on one card in turn, runs the same
-  benchmark on every partition that mode creates, sums the throughput and restores
-  the entry mode. Answers which shape a workload wants before a session commits to
-  one; `optimize` itself only ever reads the mode. Needs privilege for the set, so
-  it is a script rather than part of the loop.
-- Platform tuning audit: `python3 scripts/platform_audit.py` — checks the host CPU
-  tuning that silently changes benchmark results. Judges Core Performance Boost and
-  the cpufreq governor against [AMD's BIOS & Workload Tuning Guide for EPYC 9004][58011];
-  records determinism, SMT and NPS without a verdict, because chapter 5 varies those
-  by workload or the OS layer can only infer them. Reads `/sys`, `/proc` and — as
-  root — the HWCR MSR; no credentials, nothing written. Exit `0` on target, `1` a
-  knob is wrong, `2` unresolved, which CI should treat as missing coverage rather
-  than as a failure. The BIOS-only knobs are not reachable this way; see below.
-- BIOS audit over the BMC: `sudo python3 scripts/platform_audit_bmc.py --bmc-user <ro>`
-  — covers the three knobs the OS cannot see (High Performance profile, APBDIS, DF
-  C-states), targeted per [58011][58011] §4.2.1, §4.4.3 and §4.4.4. Without
-  `--bmc-user` it refuses to run unless `--allow-account-creation` is passed, because
-  that path **mints a temporary ADMINISTRATOR account on the BMC**; exit `3` means
-  such an account was left enabled or could not be confirmed revoked, and should page
-  someone. The script's docstring has the account lifecycle and the rest of the exit
-  codes.
-- Documentation source: `docs/`
-
-[58011]: https://docs.amd.com/v/u/en-US/58011-epyc-9004-tg-bios-and-workload
-
-For contribution workflow, testing, and linting, see
-[`CONTRIBUTING.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/CONTRIBUTING.md).
-
----
-
-## Licensing
-
-Hyperloom is released under the **MIT License**. The full license text
-is in [`LICENSE`](https://github.com/AMD-AGI/Hyperloom/blob/main/LICENSE).
-
-You may use Hyperloom commercially, modify it, and distribute it under
-the terms of the MIT license, provided the copyright notice and the
-permission notice are retained in all copies or substantial portions of
-the software.
-
-Third-party tools and agents (Cursor, Visual Studio, Claude Code, and Codex)
-that Hyperloom invokes are governed by their own separate license terms
-and are NOT covered by the MIT license above — see the "Third-Party
-Tools and Agents" section in [`LICENSE`](https://github.com/AMD-AGI/Hyperloom/blob/main/LICENSE). You are responsible
-for reviewing and complying with each tool's individual license.
-
-A few files distributed *inside* Hyperloom are also third-party — reference
-kernels and a Triton oracle carried in forge's knowledge base and examples.
-They keep their own licences; [`THIRD_PARTY.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/THIRD_PARTY.md) lists them and
-`REUSE.toml` carries the machine-readable form.
-
-For security-relevant issues, see [`SECURITY.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/SECURITY.md). For
-contribution conventions, see [`CONTRIBUTING.md`](https://github.com/AMD-AGI/Hyperloom/blob/main/CONTRIBUTING.md).
+Maintained by [Damyan Deshev](https://github.com/damyan-deshev) — local-first
+software, inspectable model behavior and engineering claims that survive a
+second measurement.

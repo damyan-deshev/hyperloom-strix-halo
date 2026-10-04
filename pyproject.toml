@@ -12,19 +12,20 @@ readme = "README.md"
 requires-python = ">=3.10"
 # PEP 639 SPDX expression. The former ``{ text = "MIT" }`` table is deprecated
 # by setuptools and slated to become a hard error on 2027-Feb-18.
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "LICENSES/*.txt", "THIRD_PARTY.md", "REUSE.toml"]
 # Intentionally empty: the bare wheel carries no third-party runtime deps, so a
 # ``pip install --target`` workspace stays clean. Runtime deps come from the
 # ``runtime`` extra, installed by the packaged install.sh.
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/AMD-AGI/Hyperloom"
-Source = "https://github.com/AMD-AGI/Hyperloom"
-Issues = "https://github.com/AMD-AGI/Hyperloom/issues"
-Changelog = "https://github.com/AMD-AGI/Hyperloom/releases"
-Security = "https://github.com/AMD-AGI/Hyperloom/security/policy"
+Homepage = "https://github.com/damyan-deshev/hyperloom-strix-halo"
+Source = "https://github.com/damyan-deshev/hyperloom-strix-halo"
+Issues = "https://github.com/damyan-deshev/hyperloom-strix-halo/issues"
+Changelog = "https://github.com/damyan-deshev/hyperloom-strix-halo/releases"
+Upstream = "https://github.com/AMD-AGI/Hyperloom"
+Security = "https://github.com/damyan-deshev/hyperloom-strix-halo/security/policy"
 
 [project.optional-dependencies]
 # LLM backend SDKs, lazy-imported by the Claude/Codex/critic/scorer roles.

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 import zipfile
+from email.parser import Parser
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -138,14 +139,30 @@ def _check_resource_trees_are_populated(names: list[str]) -> list[str]:
     return errors
 
 
-def _check_license_metadata(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
+def _check_license_metadata(cfg: dict, zf: zipfile.ZipFile, names: list[str]) -> list[str]:
     metadata_name = next((n for n in names if n.endswith(".dist-info/METADATA")), None)
     if metadata_name is None:
         return ["wheel has no dist-info/METADATA"]
-    metadata = zf.read(metadata_name).decode("utf-8")
-    if "License-Expression:" not in metadata:
-        return ["METADATA lacks License-Expression (PEP 639 license form regressed)"]
-    return []
+    metadata = Parser().parsestr(zf.read(metadata_name).decode("utf-8"))
+    errors = []
+    if metadata.get("License-Expression") != cfg["project"]["license"]:
+        errors.append("METADATA License-Expression differs from the declared distribution license")
+    declared = set(metadata.get_all("License-File", []))
+    prefix = metadata_name.removesuffix("METADATA") + "licenses/"
+    for pattern in cfg["project"]["license-files"]:
+        matches = sorted(path for path in _REPO_ROOT.glob(pattern) if path.is_file())
+        if not matches:
+            errors.append(f"license-files: '{pattern}' matches no source file")
+        for source in matches:
+            relative = source.relative_to(_REPO_ROOT).as_posix()
+            if relative not in declared:
+                errors.append(f"METADATA lacks License-File: {relative}")
+            archive_name = prefix + relative
+            if archive_name not in names:
+                errors.append(f"license-files: '{relative}' is missing from the wheel")
+            elif zf.read(archive_name) != source.read_bytes():
+                errors.append(f"license-files: '{relative}' differs from its source notice")
+    return errors
 
 
 def main() -> int:
@@ -161,7 +178,7 @@ def main() -> int:
             *_check_declared_package_data_is_present(cfg, names),
             *_check_data_files_are_present(cfg, names),
             *_check_resource_trees_are_populated(names),
-            *_check_license_metadata(zf, names),
+            *_check_license_metadata(cfg, zf, names),
         ]
 
     if errors:
