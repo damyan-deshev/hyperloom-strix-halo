@@ -22,10 +22,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from hyperloom.common.codex_auth import (
+    CODEX_SUBSCRIPTION_OVERRIDES,
     resolve_codex_auth_mode,
     resolve_codex_reasoning_effort,
     scrub_codex_subscription_env,
 )
+from hyperloom.common.codex_events import CODEX_EVENT_DIR_ENV, CodexEventLog, collect_observed_turn
 from hyperloom.common.llm_attribution import inject_env as inject_attribution_env
 from hyperloom.common.llm_config import LLMConfigError, resolve_openai_client_config
 from hyperloom.common.llm_headers import parse_custom_headers
@@ -692,6 +694,7 @@ class CodexSession:
         self._client: Any = None
         self._thread: Any = None
         self._thread_id: str = ""
+        self._event_log: CodexEventLog | None = None
 
     @property
     def thread_id(self) -> str:
@@ -751,7 +754,7 @@ class CodexSession:
                 source=effective_env,
             )
             if auth_mode == "gateway"
-            else CodexProviderConfig(overrides=())
+            else CodexProviderConfig(overrides=CODEX_SUBSCRIPTION_OVERRIDES)
         )
         sdk = load_codex_sdk()
         sandbox = codex_sandbox(
@@ -804,6 +807,10 @@ class CodexSession:
         self._client = client
         self._resolved_auth_mode = auth_mode
         self._resolved_reasoning_effort = reasoning_effort
+        if directory := effective_env.get(CODEX_EVENT_DIR_ENV):
+            self._event_log = CodexEventLog(
+                Path(directory), model=self.model, component=self.component, operation=self.operation
+            )
 
     def reset_thread(self) -> None:
         """Drop the open conversation; the next turn opens a fresh thread."""
@@ -816,6 +823,7 @@ class CodexSession:
         self._sdk = None
         self._sandbox = None
         self._client = None
+        self._event_log = None
         self.reset_thread()
         if stack is not None:
             await stack.aclose()
@@ -853,6 +861,12 @@ class CodexSession:
         turn_task: asyncio.Task[Any] | None = None
         try:
             thread = await self._open_thread()
+            if self._event_log is not None:
+                self._event_log.write(
+                    "hyperloom/prompt",
+                    {"prompt": prompt, "reasoning_effort": self._resolved_reasoning_effort},
+                    thread_id=self._thread_id,
+                )
             turn_handle = await thread.turn(
                 prompt,
                 approval_mode=self._sdk.ApprovalMode.deny_all,
@@ -861,8 +875,13 @@ class CodexSession:
                 model=self.model,
                 output_schema=output_schema,
                 sandbox=self._sandbox,
+                **({"summary": "auto"} if self._event_log is not None else {}),
             )
-            turn_task = asyncio.create_task(turn_handle.run())
+            turn_task = asyncio.create_task(
+                collect_observed_turn(turn_handle, self._event_log, thread_id=self._thread_id)
+                if self._event_log is not None
+                else turn_handle.run()
+            )
             completed, _pending = await asyncio.wait({turn_task}, timeout=timeout_sec)
             if not completed:
                 # Teardown of an already-failed turn: the timeout below is the reported failure, so interrupt errors

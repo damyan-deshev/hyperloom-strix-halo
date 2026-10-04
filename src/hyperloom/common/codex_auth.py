@@ -26,6 +26,7 @@ CODEX_AUTH_MODE_ENV = "HYPERLOOM_CODEX_AUTH_MODE"
 CODEX_REASONING_EFFORT_ENV = "HYPERLOOM_CODEX_REASONING_EFFORT"
 CODEX_AUTH_MODES: tuple[str, ...] = ("auto", "gateway", "subscription")
 DEFAULT_CODEX_AUTH_MODE = "auto"
+CODEX_SUBSCRIPTION_OVERRIDES = ('model_provider="openai"', 'forced_login_method="chatgpt"')
 
 # These variables can make an official Codex subprocess choose an API route
 # instead of the operator's ChatGPT login.  Subscription mode removes them from
@@ -121,6 +122,7 @@ __all__ = [
     "CODEX_AUTH_MODES",
     "CODEX_REASONING_EFFORT_ENV",
     "CODEX_SUBSCRIPTION_SHADOW_ENV",
+    "CODEX_SUBSCRIPTION_OVERRIDES",
     "codex_home",
     "codex_subscription_state_present",
     "resolve_codex_auth_mode",
