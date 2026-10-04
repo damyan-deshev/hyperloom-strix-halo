@@ -1436,3 +1436,24 @@ async def test_recipe_kb_t4_hook_degraded_is_complete_noop() -> None:
     )
 
     await Coordinator._recipe_kb_t4_hook(coordinator)
+
+
+@pytest.mark.asyncio
+async def test_native_campaign_export_runs_after_close_state_is_final(coord, monkeypatch):
+    from hyperloom.inference_optimizer.engine import release
+
+    calls = []
+    coord.shared_state.engine_contract = {"version": 2}
+    coord.shared_state.phase_history = [_close_phase_history_row()]
+
+    def exported(session, destination):
+        assert coord.shared_state.close_sequence_done
+        calls.append((session, destination))
+        return {"directory": str(destination), "manifest_sha256": "proof"}
+
+    monkeypatch.setattr(release, "export_session", exported)
+    await coord._on_enter_close(from_phase="SWEEP")
+    assert len(calls) == 1
+    record = json.loads((coord.session_dir / "engine_campaign_export.json").read_text())
+    assert record["status"] == "exported"
+    assert Path(record["release"]["directory"]).parent == coord.session_dir / "engine_campaign_releases"

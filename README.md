@@ -112,6 +112,7 @@ the knowledge base are described further in
 |------|-------|
 | Set up Hyperloom and run a demo | [Quickstart](https://github.com/AMD-AGI/Hyperloom/blob/main/examples/README.md) |
 | Launch and monitor an optimization | [Run an optimization](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/how-to/optimize.md) |
+| Select subscription models and follow Strix agent activity | [Strix terminal interface](docs/reference/strix-operator.md) |
 | Understand the algorithm | [Optimization loop](https://github.com/AMD-AGI/Hyperloom/blob/main/docs/conceptual/optimization-loop.md) |
 
 ```bash

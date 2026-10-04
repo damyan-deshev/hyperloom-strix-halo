@@ -13,7 +13,7 @@ from typing import Any
 
 CONTRACT_ENV = "HYPERLOOM_ENGINE_CONTRACT"
 MAX_JSON_BYTES = 4 * 1024 * 1024
-STAGES = ("build", "prepare", "validate", "benchmark", "profile")
+STAGES = ("qualify", "build", "prepare", "validate", "benchmark", "confirm", "profile")
 
 
 class EngineContractError(ValueError):
@@ -24,12 +24,12 @@ def _reject_constant(value: str) -> None:
     raise EngineContractError(f"non-finite JSON constant: {value}")
 
 
-def read_json(path: Path) -> dict[str, Any]:
-    """Read a bounded, finite JSON object; never accept partial measurement data."""
+def read_json(path: Path, *, max_bytes: int | None = MAX_JSON_BYTES) -> dict[str, Any]:
+    """Read finite JSON; operator reports are bounded, owned inventories can grow."""
     with path.open("rb") as stream:
-        data = stream.read(MAX_JSON_BYTES + 1)
-    if len(data) > MAX_JSON_BYTES:
-        raise EngineContractError(f"JSON exceeds {MAX_JSON_BYTES} bytes: {path}")
+        data = stream.read(max_bytes + 1 if max_bytes is not None else -1)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise EngineContractError(f"JSON exceeds {max_bytes} bytes: {path}")
     try:
         value = json.loads(data, parse_constant=_reject_constant)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -102,11 +102,13 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise EngineContractError("contract must be an object")
     required = {"version", "workload_id", "objective", "commands", "runtime_files", "harness_files"}
-    allowed = required | {"constraints", "reference", "identity", "workload"}
+    allowed = required | {"constraints", "reference", "identity", "workload", "qualification"}
     if required - set(data) or set(data) - allowed:
-        raise EngineContractError(f"contract keys: missing {sorted(required - set(data))}, unknown {sorted(set(data) - allowed)}")
-    if type(data["version"]) is not int or data["version"] != 1:
-        raise EngineContractError("engine contract version must be 1")
+        raise EngineContractError(
+            f"contract keys: missing {sorted(required - set(data))}, unknown {sorted(set(data) - allowed)}"
+        )
+    if type(data["version"]) is not int or data["version"] not in (1, 2):
+        raise EngineContractError("engine contract version must be 1 or 2")
     if not isinstance(data["workload_id"], str) or not data["workload_id"].strip():
         raise EngineContractError("workload_id is required")
     objective = data["objective"]
@@ -115,10 +117,22 @@ def validate_contract(data: dict[str, Any]) -> dict[str, Any]:
     if any(not isinstance(v, str) or not v.strip() for v in objective.values()):
         raise EngineContractError("objective metric and unit must be non-empty strings")
     commands = data["commands"]
-    if not isinstance(commands, dict) or {"build", "validate", "benchmark"} - set(commands) or set(commands) - set(STAGES):
+    if (
+        not isinstance(commands, dict)
+        or {"build", "validate", "benchmark"} - set(commands)
+        or set(commands) - set(STAGES)
+    ):
         raise EngineContractError("commands requires build, validate, benchmark; prepare and profile are optional")
     for name, command in commands.items():
         _command(command, f"commands.{name}")
+    if data["version"] == 2:
+        from .evidence import validate_policy
+
+        validate_policy(data.get("qualification"), objective)
+        if {"qualify", "confirm"} - set(commands):
+            raise EngineContractError("v2 commands require qualify and confirm")
+    elif "qualification" in data or {"qualify", "confirm"} & set(commands):
+        raise EngineContractError("qualification, qualify and confirm require contract v2")
     outputs = data["runtime_files"]
     if not isinstance(outputs, list) or not outputs or len(set(map(str, outputs))) != len(outputs):
         raise EngineContractError("runtime_files must be a non-empty list of unique relative paths")
@@ -149,7 +163,9 @@ def _reference(reference: Any, contract: dict[str, Any]) -> None:
         raise EngineContractError("reference label is required")
     number(reference["value"], "reference.value", positive=True)
     if reference["unit"] != contract["objective"]["unit"] or reference["workload_id"] != contract["workload_id"]:
-        raise EngineContractError("reference must use the same unit and workload_id; do not compare warm/cold or other workloads")
+        raise EngineContractError(
+            "reference must use the same unit and workload_id; do not compare warm/cold or other workloads"
+        )
 
 
 def load_contract(path: Path) -> dict[str, Any]:
@@ -170,6 +186,10 @@ def qualify_measurement(contract: dict[str, Any], validation: dict[str, Any], me
     """Both the external validator and every fixed measurement guardrail must pass."""
     if validation.get("passed") is not True:
         raise EngineContractError("external validation did not pass")
+    if contract["version"] == 2:
+        from .evidence import validate_numerics
+
+        validate_numerics(contract["qualification"], validation)
     if measurement.get("workload_id") != contract["workload_id"]:
         raise EngineContractError("measurement workload_id differs from the sealed contract")
     if measurement.get("throughput_unit") != contract["objective"]["unit"]:

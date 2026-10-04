@@ -161,12 +161,19 @@ Ordinary flag-only exploration is not an artifact-promotion lane. The pointer is
 an explicit export of a known accepted binary/derived pair, not live deployment
 and not a cache that later benchmarks silently reuse.
 
-After source settlement, export publication is journaled in
-`engine_settlement_pending.json` and can be replayed on resume. A failed export
-does not relabel an already committed source KEEP as a REVERT. This is not an
-atomic transaction across Git and the filesystem: abrupt process or power loss
-before the export journal is created still requires checking the existing source
-recovery record. Never infer acceptance from the newest artifact directory.
+Before source KEEP, the integration recovery record pins the graded native
+receipt, mutation paths and expected Git parent/tree. Resume recognizes only that
+accepted commit and completes restore/export obligations. Publication also uses
+`engine_settlement_pending.json`. A failed export does not relabel an already
+committed source KEEP as a REVERT. Never infer acceptance from the newest artifact
+directory. This remains a recovery protocol across Git/filesystem state, not an
+atomic transaction or a guarantee against arbitrary host power loss.
+
+KEEP now publishes a portable kit under `engine_releases/<candidate-id>` with
+source, runtime, derived files, harness, evidence and a generated lab notebook.
+For strict numerical cases, measured device evidence, matched performance pairs,
+fresh confirmation and relocated verify/rebuild commands, see the
+[versioned native harness reference](../reference/native-engine-harness.md).
 
 This is an integrity protocol for trusted local engineering, **not an OS
 sandbox**. Files are hashed at phase boundaries and tracked using path/stat

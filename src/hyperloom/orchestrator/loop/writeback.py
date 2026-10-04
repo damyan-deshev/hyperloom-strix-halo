@@ -9,9 +9,10 @@ import hashlib
 import json
 import os
 import shlex
+import subprocess
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -3180,7 +3181,7 @@ class WritebackCollaborator(CoordinatorCollaborator):
             ``True`` when the configuration was accepted, ``False`` when a
             performance winner was not comparable or did not beat the anchor.
         """
-        from hyperloom.common.perf_metric import VERDICT_KEEP, graded_axes_of
+        from hyperloom.common.perf_metric import VERDICT_KEEP, graded_axes_of, latency_veto_reason
 
         prebaseline_enablement = (
             task_kind == "integrate_patch"
@@ -3189,8 +3190,30 @@ class WritebackCollaborator(CoordinatorCollaborator):
             and bv.get("attribution_eligible") is False
         )
         cand_source = _graded_source(bv if isinstance(bv, dict) else {}, best_tput)
+        native_adoption = (
+            task_kind == "integrate_patch" and getattr(self.shared_state, "engine_contract", {}).get("version") == 2
+        )
         if not prebaseline_enablement:
             graded = resolve_graded_comparison(self.shared_state, cand_source)
+            if native_adoption and graded.comparable:
+                from hyperloom.inference_optimizer.engine.transaction import accepted_comparison
+                from hyperloom.inference_optimizer.engine.contract import EngineContractError
+
+                try:
+                    confirmed = accepted_comparison(self.shared_state, self.session_dir, bv, best_tput)
+                except (EngineContractError, OSError, subprocess.SubprocessError) as exc:
+                    log.warning("native current_best held: accepted receipt could not be verified (%s)", exc)
+                    return False
+                if not graded.graded_on_intvty:
+                    graded = replace(
+                        graded,
+                        reference=confirmed["baseline_objective"],
+                        candidate=confirmed["objective"],
+                        verdict=VERDICT_KEEP,
+                        veto_reason=latency_veto_reason(
+                            bv.get("e2el_mean_ms"), float(getattr(self.shared_state, "latency_budget_ms", 0.0) or 0.0)
+                        ),
+                    )
             if not graded.comparable:
                 # AgentX sessions fail closed when the interactivity axis could
                 # not apply. The output figure on a degraded pair is diagnostic
@@ -3218,7 +3241,7 @@ class WritebackCollaborator(CoordinatorCollaborator):
                     graded.tput_candidate,
                 )
                 return False
-            if graded.reference > 0 and graded.candidate <= graded.reference:
+            if not native_adoption and graded.reference > 0 and graded.candidate <= graded.reference:
                 log.info(
                     "current_best held at %.1f %s: %s winner measured %.1f (no lift)",
                     graded.reference,
@@ -3282,6 +3305,12 @@ class WritebackCollaborator(CoordinatorCollaborator):
                     if isinstance(e, dict)
                 )
             )
+            if native_adoption:
+                already_stacked = any(
+                    e.get("engine_candidate") == bv.get("engine_candidate")
+                    for e in self.shared_state.optimization_stack
+                    if isinstance(e, dict)
+                )
             if not already_stacked:
                 source_phase = str(
                     (bv.get("source_phase") if isinstance(bv, dict) else "")
@@ -3315,6 +3344,10 @@ class WritebackCollaborator(CoordinatorCollaborator):
                     "workspace": (bv.get("workspace") if isinstance(bv, dict) else None),
                     "ts": datetime.now(timezone.utc).isoformat(),
                 }
+                if native_adoption:
+                    stack_entry.update(
+                        {"engine_candidate": bv["engine_candidate"], "engine_performance": bv["engine_performance"]}
+                    )
                 if source_phase:
                     stack_entry["source_phase"] = source_phase
                 if lever_kind:
@@ -3466,6 +3499,10 @@ class WritebackCollaborator(CoordinatorCollaborator):
         # next round's anchor has no snapshot, and the session degrades to
         # output grading permanently after the first KEEP.
         current_best.update(graded_axes_of(cand_source))
+        if native_adoption:
+            current_best.update(
+                {"engine_candidate": bv["engine_candidate"], "engine_performance": bv["engine_performance"]}
+            )
         if isinstance(bv, dict):
             for _ctrl_key in ("remove_args", "unset_envs", "args_mode"):
                 if bv.get(_ctrl_key):
@@ -4880,7 +4917,14 @@ class WritebackCollaborator(CoordinatorCollaborator):
                         reason="integrate_keep_watermark",
                     )
             changed = True
-        if completed_pending is not None and self.shared_state.pending_integrate is completed_pending:
+        native_unadopted = (
+            getattr(self.shared_state, "engine_contract", {}).get("version") == 2 and kept_flag and not lifted
+        )
+        if (
+            completed_pending is not None
+            and self.shared_state.pending_integrate is completed_pending
+            and not native_unadopted
+        ):
             self.shared_state.pending_integrate = {}
             changed = True
         if prebaseline_enablement:
@@ -5561,8 +5605,6 @@ class WritebackCollaborator(CoordinatorCollaborator):
             provenance = str(result.get("provenance") or "").strip()
             if domain and not provenance.startswith("specialist:"):
                 provenance = f"specialist:{domain}"
-            from hyperloom.common.perf_metric import graded_axes_of
-
             bv = {
                 "name": sid,
                 "candidate_extra_server_args": str(result.get("extra_server_args_applied") or ""),
@@ -5576,7 +5618,8 @@ class WritebackCollaborator(CoordinatorCollaborator):
                 },
                 "extra_envs": dict(result.get("extra_envs_applied") or {}),
                 "tput": float(tput),
-                **graded_axes_of(result.get("bench_result") or result),
+                **integrate_measurement_fields(result.get("bench_result") or result),
+                "task_id": str(result.get("task_id") or ""),
                 # ``graded_axes_of`` carries the throughput axes only; the latency
                 # budget grades on this one and fails closed without it.
                 "e2el_mean_ms": (result.get("bench_result") or result).get("e2el_mean_ms"),
@@ -5777,6 +5820,26 @@ class WritebackCollaborator(CoordinatorCollaborator):
         pending = getattr(state, "pending_integrate", {}) or {}
         if not (isinstance(pending, dict) and pending):
             return
+        if pending.get("engine_acceptance") and getattr(state, "engine_contract", None):
+            from hyperloom.inference_optimizer.engine.acceptance import recover
+            from hyperloom.inference_optimizer.engine.contract import EngineContractError
+
+            try:
+                native_outcome = recover(state, self.session_dir)
+            except (EngineContractError, OSError, subprocess.SubprocessError) as exc:
+                report["warnings"].append({"kind": "native_acceptance_recovery_failed", "error": str(exc)})
+                return
+            if native_outcome is not None:
+                appended = self._replay_keep_from_result("integrate_patch", native_outcome)
+                adopted = (state.current_best or {}).get("engine_candidate") == native_outcome.get(
+                    "bench_result", native_outcome
+                ).get("engine_candidate")
+                if state.engine_contract.get("version") == 2 and not adopted:
+                    report["warnings"].append({"kind": "native_acceptance_adoption_pending"})
+                    return
+                report["fixes"].append({"kind": "replayed_native_acceptance", "appended": bool(appended)})
+                self._clear_pending_integrate(pending, gc_runtime=False)
+                return
         task_id = str(pending.get("task_id") or "")
         kept_res: dict[str, Any] | None = None
         scanned = False

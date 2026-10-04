@@ -1290,6 +1290,8 @@ async def test_subscription_session_uses_operator_codex_home_and_no_custom_provi
     assert "OPENAI_API_KEY" not in child_env
     assert "OPENAI_BASE_URL" not in child_env
     assert "model_provider" not in record["thread_options"]
+    assert 'model_provider="openai"' in record["config"].kwargs["config_overrides"]
+    assert 'forced_login_method="chatgpt"' in record["config"].kwargs["config_overrides"]
     assert record["turn_options"]["effort"] == "max"
     assert codex_home.is_dir()
     assert (codex_home / "auth.json").read_text(encoding="utf-8") == "opaque-official-runtime-state"
