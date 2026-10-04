@@ -213,3 +213,13 @@ def test_show_does_not_query_login(monkeypatch, capsys) -> None:
     assert settings["routine_model"] == "gpt-6.1-sol"
     assert settings["routine_effort"] == "xhigh"
     assert settings["expert_policy"] == "explicit review command only"
+
+
+def test_watch_command_points_at_effective_session_and_never_main_module(capsys) -> None:
+    assert (
+        strix.main(["run", "--dry-run", "--", "--model", "workload", "--session-dir", "/first", "--session-dir=/last"])
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "hyperloom.inference_optimizer.tools.strix watch /last" in output
+    assert "-m __main__" not in output

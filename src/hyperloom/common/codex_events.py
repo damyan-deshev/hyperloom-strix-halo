@@ -19,6 +19,16 @@ from hyperloom.common.io import append_jsonl
 CODEX_EVENT_DIR_ENV = "HYPERLOOM_CODEX_EVENT_DIR"
 
 
+def _public_payload(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_public_payload(item) for item in value]
+    if isinstance(value, dict):
+        if value.get("type") == "reasoning":
+            return {key: value[key] for key in ("id", "type", "summary") if key in value}
+        return {key: _public_payload(item) for key, item in value.items()}
+    return value
+
+
 class CodexEventLog:
     """One append-only shard per SDK session, shared by its successive turns."""
 
@@ -32,9 +42,6 @@ class CodexEventLog:
             return
         if method.startswith("raw"):
             return
-        item = payload.get("item")
-        if isinstance(item, dict) and item.get("type") == "reasoning":
-            payload = {**payload, "item": {key: item[key] for key in ("id", "type", "summary") if key in item}}
         row = {
             "schema_version": "hyperloom.codex-event.v1",
             "ts": datetime.now(timezone.utc).isoformat(),
@@ -42,7 +49,7 @@ class CodexEventLog:
             "thread_id": thread_id,
             "turn_id": turn_id,
             "method": method,
-            "payload": payload,
+            "payload": _public_payload(payload),
         }
         redacted = json.loads(redact_secret_values(json.dumps(row, ensure_ascii=False)))
         append_jsonl(self.path, redacted, make_parents=True, ensure_ascii=False)

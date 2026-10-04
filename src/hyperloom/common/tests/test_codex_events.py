@@ -102,3 +102,15 @@ def test_event_log_redacts_credentials(tmp_path) -> None:
     assert "abcdefghijklmnop" not in text
     assert "REDACTED" in text
     json.loads(text)
+
+
+def test_completed_turn_nested_history_also_excludes_private_reasoning(tmp_path) -> None:
+    log = CodexEventLog(tmp_path, model="model", component="critic", operation="review")
+    log.write(
+        "turn/completed",
+        {"turn": {"items": [{"type": "reasoning", "id": "r", "summary": ["public"], "content": ["private"]}]}},
+        thread_id="thread",
+    )
+    row = json.loads(log.path.read_text())
+    assert row["payload"]["turn"]["items"] == [{"type": "reasoning", "id": "r", "summary": ["public"]}]
+    assert "private" not in log.path.read_text()
