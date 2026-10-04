@@ -31,6 +31,11 @@ def write_json(path: Path, document: dict[str, Any]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(path)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -71,7 +76,9 @@ def _members(root: Path, *, source: bool) -> list[Path]:
     if source:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            check=True, capture_output=True, timeout=30,
+            check=True,
+            capture_output=True,
+            timeout=30,
         )
         paths: set[Path] = set()
         for raw in proc.stdout.split(b"\0"):
@@ -94,8 +101,9 @@ def _members(root: Path, *, source: bool) -> list[Path]:
     return result
 
 
-def inventory(root: Path, *, source: bool = False, allow_external_links: bool = False,
-              deadline: float | None = None) -> dict[str, Any]:
+def inventory(
+    root: Path, *, source: bool = False, allow_external_links: bool = False, deadline: float | None = None
+) -> dict[str, Any]:
     """Fingerprint source, model, or a derived tree, including filenames and mode."""
     root = root.resolve()
     files: dict[str, Any] = {}
@@ -106,8 +114,13 @@ def inventory(root: Path, *, source: bool = False, allow_external_links: bool = 
         files[key] = file_record(path, deadline=deadline)
     content = {name: {k: row[k] for k in ("sha256", "size_bytes")} for name, row in files.items()}
     modes = {name: row["stamp"][-1] for name, row in files.items()}
-    return {"root": str(root), "sha256": digest({"files": content, "modes": modes}), "files": files,
-            "source": source, "method": "sha256_at_start_plus_stat_stability"}
+    return {
+        "root": str(root),
+        "sha256": digest({"files": content, "modes": modes}),
+        "files": files,
+        "source": source,
+        "method": "sha256_at_start_plus_stat_stability",
+    }
 
 
 def assert_stable(record: dict[str, Any]) -> None:
@@ -162,6 +175,31 @@ def runtime_inventory(build: Path, names: list[str], *, deadline: float | None =
     return inventory(build, deadline=deadline)
 
 
+def candidate_evidence(candidate: Path, *, deadline: float | None = None) -> dict[str, Any]:
+    """Seal closed experiment payloads; settlements and receipt are control files."""
+    files = {}
+    excluded = []
+    for path in sorted(candidate.rglob("*")):
+        if (
+            path in (candidate / "candidate.json", candidate / "settlement.json", candidate / "failure.json")
+            or path.is_dir()
+        ):
+            continue
+        name = str(path.relative_to(candidate))
+        if not path.is_file() or not path.resolve().is_relative_to(candidate.resolve()):
+            excluded.append(name)
+            continue
+        files[name] = file_record(path, deadline=deadline)
+    return {"files": files, "excluded_nonregular": excluded}
+
+
+def assert_evidence(candidate: Path, record: dict[str, Any]) -> None:
+    """Verify original qualification bytes before an exporter may reseal copies."""
+    actual = candidate_evidence(candidate)
+    if actual != record:
+        raise EngineContractError("preserved candidate evidence changed after qualification")
+
+
 def load_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str) -> dict[str, Any]:
     """Resolve one exact receipt, never search for a plausible old successful run."""
     path = Path(str(receipt.get("manifest_path") or "")).resolve(strict=True)
@@ -169,7 +207,7 @@ def load_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str) 
         raise EngineContractError("candidate manifest must be inside this session")
     if file_hash(path) != receipt.get("sha256"):
         raise EngineContractError("candidate manifest digest mismatch")
-    manifest = read_json(path)
+    manifest = read_json(path, max_bytes=None)
     if manifest.get("state") != "qualified" or manifest.get("contract_sha256") != contract_hash:
         raise EngineContractError("candidate is unqualified or belongs to another contract")
     if manifest.get("candidate_id") != receipt.get("candidate_id"):
@@ -180,11 +218,21 @@ def load_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str) 
         if Path(record["root"]).resolve() != expected.resolve():
             raise EngineContractError(f"{name} does not belong to this candidate")
         assert_stable(record)
+    if "snapshot" in manifest:
+        assert_stable(manifest["snapshot"]["source"])
+        assert_stable(manifest["snapshot"]["harness"])
+    if manifest.get("evidence"):
+        assert_evidence(path.parent, manifest["evidence"])
+    if manifest.get("profile_files"):
+        assert_stable(manifest["profile_files"])
+    if manifest.get("machine", {}).get("raw"):
+        assert_stable(manifest["machine"]["raw"])
     return manifest
 
 
-def settle_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str,
-                   status: str, task_id: str, source_commit: str = "") -> dict[str, Any]:
+def settle_receipt(
+    receipt: dict[str, Any], *, session: Path, contract_hash: str, status: str, task_id: str, source_commit: str = ""
+) -> dict[str, Any]:
     """Export an accepted candidate; rejected/inert work never changes activation.
 
     Activation is a resumable *export pointer*, not a deployment or a build cache.
@@ -192,11 +240,49 @@ def settle_receipt(receipt: dict[str, Any], *, session: Path, contract_hash: str
     """
     manifest = load_receipt(receipt, session=session, contract_hash=contract_hash)
     decision = "accepted" if status == "kept" else "rejected"
-    record = {"version": 1, "decision": decision, "integrate_status": status, "task_id": task_id,
-              "source_commit": source_commit, "receipt": receipt,
-              "contract_sha256": contract_hash, "source_sha256": manifest["source"]["sha256"]}
+    record = {
+        "version": 1,
+        "decision": decision,
+        "integrate_status": status,
+        "task_id": task_id,
+        "source_commit": source_commit,
+        "receipt": receipt,
+        "contract_sha256": contract_hash,
+        "source_sha256": manifest["source"]["sha256"],
+    }
     path = Path(receipt["manifest_path"]).parent / "settlement.json"
+    if path.exists():
+        previous_settlement = read_json(path)
+        if all(previous_settlement.get(key) == value for key, value in record.items()) and previous_settlement.get(
+            "release"
+        ):
+            from .release import verify_kit
+
+            verify_kit(
+                Path(previous_settlement["release"]["directory"]),
+                manifest_sha256=previous_settlement["release"]["manifest_sha256"],
+            )
+            active = session / "engine_active.json"
+            current = read_json(active) if active.exists() else {}
+            if decision == "accepted" and current.get("receipt") != receipt:
+                if current.get("release", {}) != previous_settlement.get("previous_release", {}):
+                    raise EngineContractError("a newer active release conflicts with pending publication")
+                write_json(active, previous_settlement)
+            return previous_settlement
     write_json(path, record)
+    if decision == "accepted" and "snapshot" in manifest:
+        from .release import create_kit
+
+        previous = session / "engine_active.json"
+        record["previous_release"] = read_json(previous).get("release", {}) if previous.exists() else {}
+        record["release"] = create_kit(
+            session=session,
+            receipt=receipt,
+            contract_hash=contract_hash,
+            decision={k: v for k, v in record.items() if k != "previous_release"},
+            destination=session / "engine_releases" / manifest["candidate_id"],
+        )
+        write_json(path, record)
     if decision == "accepted":
         write_json(session / "engine_active.json", record)
     return record

@@ -1181,11 +1181,6 @@ HW_SPECS_ACHIEVABLE: dict[str, dict[str, Any]] = {
         "hbm_gb": 256.0,
         "peak_tflops": _MI325X_ACHIEVABLE_TFLOPS,
     },
-    "radeon8060s": {
-        "hbm_bw_gbps": 256.0,
-        "hbm_gb": 128.0,
-        "peak_tflops": _RADEON8060S_REFERENCE_TFLOPS,
-    },
 }
 
 
@@ -1196,6 +1191,12 @@ def _resolve_achievable_tflops(gpu_type: str | None, precision_tag: str | None) 
 
 def resolve_compute_peak_provenance(gpu_type: str | None, precision_tag: str | None) -> dict[str, Any]:
     """Provenance for the compute-peak TFLOPS used by every compute ceiling."""
+    if (gpu_type or "").strip().lower() == "radeon8060s":
+        return {
+            "compute_peak_convention": "reference",
+            "compute_peak_tflops": _resolve_peak_tflops(gpu_type, precision_tag),
+            "compute_peak_source": "TraceLens gfx1151 architecture reference; not measured on this machine",
+        }
     ach = _resolve_achievable_tflops(gpu_type, precision_tag)
     if ach > 0:
         return {

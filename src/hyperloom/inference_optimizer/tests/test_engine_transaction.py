@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +13,7 @@ import pytest
 from .test_engine_runtime import C_SOURCE, execute, result, toy  # noqa: F401 -- shared real compiler fixture
 from hyperloom.inference_optimizer.engine import transaction
 from hyperloom.inference_optimizer.engine.artifacts import read_json, write_json
-from hyperloom.inference_optimizer.engine.contract import EngineContractError, digest
+from hyperloom.inference_optimizer.engine.contract import EngineContractError
 from hyperloom.orchestrator.actions.executors.integrate_patch import IntegratePatchExecutor
 
 
@@ -100,8 +99,8 @@ async def test_real_source_transaction_compiles_candidate_and_keeps_or_reverts(t
                                 done_payload_override={"domain": "engine_specialist"})
     state = SimpleNamespace(
         framework="custom", framework_repo_path=str(toy["source"]), model_path=str(toy["model"]),
-        benchmark_mode="synthetic", latency_budget_ms=0, engine_contract=toy["contract"],
-        current_best={"tput": 10.0}, baseline_tput=10.0, baseline_accuracy=1.0,
+        benchmark_mode="synthetic", latency_budget_ms=toy.get("latency_budget_ms", 0), engine_contract=toy["contract"],
+        current_best={"tput": toy.get("historical_anchor", 10.0)}, baseline_tput=10.0, baseline_accuracy=1.0,
         get_specialist_patch_verdict=lambda _sid: "approve", save=lambda _path: None,
         set_stop_reason=lambda _reason: None,
     )

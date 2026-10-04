@@ -2349,8 +2349,11 @@ class IntegratePatchExecutor:
 
             try:
                 result["engine_settlement"] = settle_attempt(
-                    session=self.session_dir, contract=state.engine_contract, receipt=attempt.engine_receipt,
-                    status=str(result.get("status") or ""), task_id=attempt.task_id,
+                    session=self.session_dir,
+                    contract=state.engine_contract,
+                    receipt=attempt.engine_receipt,
+                    status=str(result.get("status") or ""),
+                    task_id=attempt.task_id,
                     source_commit=_git_head_sha(attempt.framework_root) if accepted and attempt.framework_root else "",
                 )
             except (EngineContractError, OSError) as exc:
@@ -4279,6 +4282,8 @@ class IntegratePatchExecutor:
         applied: list[Path],
         applied_artifacts: list[dict[str, Any]],
         message: str,
+        native_attempt: IntegrateAttempt | None = None,
+        native_outcome: dict[str, Any] | None = None,
     ) -> tuple[str, bool]:
         """Commit this round's patch and artifact writes so they survive a later revert.
 
@@ -4302,7 +4307,23 @@ class IntegratePatchExecutor:
                 for a in applied_artifacts
                 if a.get("rel_target") and Path(str(a["root"])).resolve() == root_resolved
             ]
-            ok, note = _git_commit_kept(framework_root, message, list(dict.fromkeys(touched + artifact_rels)))
+            paths = list(dict.fromkeys(touched + artifact_rels))
+            if native_attempt is not None and native_attempt.engine_receipt:
+                from hyperloom.inference_optimizer.engine.acceptance import prepare
+
+                prepare(
+                    state=native_attempt.shared_state,
+                    session=self.session_dir,
+                    source=framework_root,
+                    receipt=native_attempt.engine_receipt,
+                    outcome=native_outcome or {},
+                    paths=paths,
+                )
+            ok, note = _git_commit_kept(framework_root, message, paths)
+            if ok and native_attempt is not None and native_attempt.engine_receipt:
+                from hyperloom.inference_optimizer.engine.acceptance import committed
+
+                committed(native_attempt.shared_state, self.session_dir)
         except (OSError, RuntimeError) as exc:
             return f"commit raised: {exc!r}", False
         if not ok:
@@ -4377,13 +4398,20 @@ class IntegratePatchExecutor:
                 if framework_root is None:
                     raise EngineContractError("engine source root is missing")
                 attempt.engine_receipt = verify_benchmark(
-                    bench_result, contract=engine_contract, session=self.session_dir,
-                    source=framework_root, model=Path(shared_state.model_path),
+                    bench_result,
+                    contract=engine_contract,
+                    session=self.session_dir,
+                    source=framework_root,
+                    model=Path(shared_state.model_path),
                 )
             except (EngineContractError, OSError) as exc:
                 return {
-                    "status": "reverted", "error_class": "engine_candidate_unqualified", "error": str(exc),
-                    "reason": str(exc), "bench_result": bench_result, "workspace": str(output_root),
+                    "status": "reverted",
+                    "error_class": "engine_candidate_unqualified",
+                    "error": str(exc),
+                    "reason": str(exc),
+                    "bench_result": bench_result,
+                    "workspace": str(output_root),
                     "specialist_task_id": specialist_task_id,
                 }
         # Grade against the current live anchor, not a stale task snapshot.
@@ -4465,6 +4493,27 @@ class IntegratePatchExecutor:
             and not graded.veto_reason
             and not acc_block
         )
+        if engine_contract.get("version") == 2:
+            from hyperloom.common.perf_metric import latency_veto_reason
+
+            proof = bench_result["engine_performance"]
+            confirmation = proof["confirmation"]
+            base_tput = confirmation["baseline_objective"]
+            delta_pct = confirmation["gain_pct"]
+            lower_bounds = [
+                case["intervals_pct"][engine_contract["objective"]["metric"]][0]
+                for case in confirmation["cases"].values()
+            ]
+            gate_pass = (
+                graded.comparable
+                and (not graded.graded_on_intvty or graded.verdict == VERDICT_KEEP)
+                and proof["eligible_for_keep"]
+                and min(lower_bounds) >= keep_threshold_pct
+                and not acc_block
+                and not latency_veto_reason(
+                    bench_result.get("e2el_mean_ms"), float(getattr(shared_state, "latency_budget_ms", 0.0) or 0.0)
+                )
+            )
         _ss_kb = extra.get("shared_state") or extra.get("state")
         acc_delta_pct = _accuracy_delta_pct(
             gate_evidence.get("accuracy"),
@@ -4646,6 +4695,20 @@ class IntegratePatchExecutor:
             applied=applied,
             applied_artifacts=applied_artifacts,
             message=f"hyperloom KEEP {specialist_task_id} ({delta_pct:+.2f}%)",
+            native_attempt=attempt,
+            native_outcome={
+                "kind": "integrate_patch",
+                "status": "kept",
+                "output_throughput": new_tput,
+                "delta_pct": delta_pct,
+                "base_tput": base_tput,
+                "bench_result": bench_result,
+                "specialist_task_id": specialist_task_id,
+                "workspace": str(output_root),
+                "framework_agent_authoring": fw_authored,
+                "framework_source_root": str(framework_root),
+                "patches_applied": [str(path) for path in applied],
+            },
         )
         if commit_failure:
             log.error(

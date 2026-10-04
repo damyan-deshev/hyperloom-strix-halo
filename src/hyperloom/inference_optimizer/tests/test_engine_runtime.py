@@ -8,7 +8,6 @@ The C workload and reported objective are synthetic fixtures, not GPU speedups.
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess

@@ -121,6 +121,9 @@ def build_report(
             "engine_candidate",
             "engine_reference",
             "engine_profile",
+            "engine_performance",
+            "engine_machine",
+            "engine_profile_evidence",
         ):
             if raw.get(key) is not None:
                 report[key] = raw[key]

@@ -655,6 +655,25 @@ class ClosePhase(CoordinatorCollaborator):
                 exc_info=True,
             )
 
+        if getattr(self.shared_state, "engine_contract", None):
+            import subprocess
+            from hyperloom.inference_optimizer.engine import artifacts, release
+            from hyperloom.inference_optimizer.engine.contract import EngineContractError
+
+            export_record = self.session_dir / "engine_campaign_export.json"
+            try:
+                # Every close/resume leg gets an immutable final kit. Later
+                # failures belong to the campaign even when no new KEEP landed.
+                destination = self.session_dir / "engine_campaign_releases" / uuid.uuid4().hex
+                exported = await asyncio.to_thread(release.export_session, self.session_dir, destination)
+                artifacts.write_json(
+                    export_record, {"status": "exported" if exported else "no_selection", "release": exported}
+                )
+                log.info("Native engine final campaign export: %s", exported)
+            except (EngineContractError, OSError, subprocess.SubprocessError) as exc:
+                artifacts.write_json(export_record, {"status": "failed", "error": str(exc)})
+                log.exception("Native engine final campaign export failed; preserved evidence remains in the session")
+
         log.info("CLOSE 7-step sequencer complete")
 
     async def _enqueue_runnable_internal_task(
