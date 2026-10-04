@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Enumerate a process tree from procfs, signal it, and confirm it is gone."""
+"""Enumerate process incarnations, signal their tree, and confirm it is gone."""
 
 from __future__ import annotations
 
 import logging
 import os
 import signal
+import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -34,12 +35,35 @@ __all__ = [
     "kill_tree",
     "proc_identity",
     "running",
+    "require_process_support",
     "signal_group",
     "signal_processes",
 ]
 
 #: A process, pinned to the incarnation that was observed: ``(pid, start_time)``.
 ProcessId = tuple[int, int]
+
+
+def require_process_support() -> None:
+    """Check platform dependencies before a caller starts a child process."""
+    if os.name != "posix":
+        raise OSError("native process-tree cleanup requires a POSIX host")
+    if sys.platform == "linux":
+        list(Path("/proc").iterdir())
+    else:
+        import psutil  # supplied by the runtime extra
+
+        psutil.Process(os.getpid()).create_time()
+
+
+def _portable_identity(pid: int) -> tuple[int, int] | None:
+    import psutil
+
+    try:
+        process = psutil.Process(pid)
+        return process.ppid(), round(process.create_time() * 1_000_000)
+    except psutil.Error:
+        return None
 
 
 def _stat_fields(pid: int) -> list[str]:
@@ -59,6 +83,8 @@ def proc_identity(pid: int) -> tuple[int, int] | None:
         tuple[int, int] | None: The parent pid and the process start time, or
             ``None`` when the process is gone or its stat entry was truncated.
     """
+    if sys.platform != "linux":
+        return _portable_identity(pid)
     try:
         fields = _stat_fields(pid)
         return int(fields[1]), int(fields[19])
@@ -78,6 +104,14 @@ def descendants(root_pid: int) -> list[ProcessId]:
     Raises:
         OSError: When ``/proc`` cannot be listed.
     """
+    if sys.platform != "linux":
+        import psutil
+
+        try:
+            children = psutil.Process(root_pid).children(recursive=True)
+            return [(p.pid, round(p.create_time() * 1_000_000)) for p in reversed(children)]
+        except psutil.NoSuchProcess:
+            return []
     children: dict[int, list[ProcessId]] = {}
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -128,6 +162,16 @@ def running(pid: int) -> bool:
     Returns:
         bool: True when the process answers and has not been torn down.
     """
+    if sys.platform != "linux":
+        import psutil
+
+        try:
+            process = psutil.Process(pid)
+            return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+        except psutil.AccessDenied:
+            return True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -200,6 +244,19 @@ def group_members(pgid: int) -> list[tuple[int, int, str]]:
         list[tuple[int, int, str]]: ``(pid, start_time, state)`` per member,
         empty when ``/proc`` cannot be listed.
     """
+    if sys.platform != "linux":
+        import psutil
+
+        members = []
+        for process in psutil.process_iter(["pid", "create_time", "status"]):
+            try:
+                if os.getpgid(process.pid) == pgid:
+                    info = process.info
+                    state = "Z" if info["status"] == psutil.STATUS_ZOMBIE else "R"
+                    members.append((process.pid, round(info["create_time"] * 1_000_000), state))
+            except (ProcessLookupError, PermissionError, psutil.Error):
+                continue
+        return members
     members: list[tuple[int, int, str]] = []
     try:
         entries = list(Path("/proc").iterdir())
