@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hyperloom.common.codex_session import CodexSessionResult
+from hyperloom.common.codex_session import CodexSessionError, CodexSessionResult
 from hyperloom.inference_optimizer.tools import strix
 
 
@@ -223,3 +223,22 @@ def test_watch_command_points_at_effective_session_and_never_main_module(capsys)
     output = capsys.readouterr().out
     assert "hyperloom.inference_optimizer.tools.strix watch /last" in output
     assert "-m __main__" not in output
+
+
+def test_sdk_review_failure_preserves_failed_receipt_and_full_brief(tmp_path, monkeypatch) -> None:
+    async def models(env):
+        return _catalog("gpt-6-astra")
+
+    async def request(**kwargs):
+        raise CodexSessionError("request failed; Bearer abcdefghijklmnop")
+
+    monkeypatch.setattr(strix, "model_catalog", models)
+    monkeypatch.setattr(strix, "run_codex_turn", request)
+    with pytest.raises(CodexSessionError):
+        strix.main(_review_args(tmp_path))
+    receipt = json.loads((tmp_path / "review" / "review.json").read_text())
+    assert receipt["status"] == "failed"
+    assert "abcdefghijklmnop" not in receipt["error"]
+    assert "REDACTED" in receipt["error"]
+    assert (tmp_path / "review" / "brief.md").read_bytes() == (tmp_path / "brief.md").read_bytes()
+    assert not (tmp_path / "review" / "report.md").exists()

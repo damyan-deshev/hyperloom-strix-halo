@@ -14,6 +14,13 @@ Use the installed virtual environment:
 
 ```bash
 source .venv/bin/activate
+hyperloom-strix show
+hyperloom-strix models
+```
+
+The same interface is available as a Python module:
+
+```bash
 python -m hyperloom.inference_optimizer.tools.strix show
 python -m hyperloom.inference_optimizer.tools.strix models
 ```
@@ -81,7 +88,8 @@ The request runs read-only with a 1,800-second default timeout, configurable via
 The output contains the complete `brief.md`, `report.md`, and `review.json` with
 purpose, model, effort, brief hash, thread identity, status, and returned token
 usage. This usage is not a subscription price estimate. Interrupted requests
-retain the started receipt and brief; a started receipt is not a completed
+retain the started receipt and brief; SDK request failures mark the receipt
+failed without inventing a report. A started receipt is not a completed
 review. Output must be outside the source tree and must not already exist.
 
 ## Existing run reports

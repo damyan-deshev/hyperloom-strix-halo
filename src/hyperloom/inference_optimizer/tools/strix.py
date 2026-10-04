@@ -22,7 +22,8 @@ from typing import Any
 
 from hyperloom.common.codex_auth import CODEX_SUBSCRIPTION_OVERRIDES, scrub_codex_subscription_env
 from hyperloom.common.codex_events import CODEX_EVENT_DIR_ENV
-from hyperloom.common.codex_session import load_codex_sdk, run_codex_turn
+from hyperloom.common.codex_session import CodexSessionError, CodexSessionResult, load_codex_sdk, run_codex_turn
+from hyperloom.common.env_safety import redact_secret_values
 from hyperloom.common.llm_config import ANTHROPIC_CREDENTIAL_ENV_ORDER
 from hyperloom.common.reasoning_effort import REASONING_EFFORT_LEVELS
 from hyperloom.inference_optimizer.session.session_paths import trace_dir
@@ -121,6 +122,7 @@ def profile(model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT) -> dict[st
         "routine_effort": effort,
         "roles": ["coordinator", "specialists", "critic", "KernelForge", "optional proposal scorer"],
         "expert_model": EXPERT_MODEL,
+        "expert_effort": DEFAULT_EFFORT,
         "expert_policy": "explicit review command only",
         "expert_purposes": list(REVIEW_PURPOSES),
         "proposal_scoring": "off unless requested",
@@ -205,7 +207,31 @@ async def _review(args: argparse.Namespace) -> int:
     receipt_path = destination / "review.json"
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     env[CODEX_EVENT_DIR_ENV] = str(trace_dir(destination) / "codex-events")
-    result = await run_codex_turn(
+    try:
+        result = await _request_review(args, source, prompt, env)
+    except CodexSessionError as exc:
+        receipt.update(
+            completed_at=datetime.now(timezone.utc).isoformat(), status="failed", error=redact_secret_values(str(exc))
+        )
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        raise
+    (destination / "report.md").write_text(result.text, encoding="utf-8")
+    receipt.update(
+        completed_at=datetime.now(timezone.utc).isoformat(),
+        status="failed" if result.error or not result.text.strip() else "completed",
+        error=redact_secret_values(result.error),
+        usage=result.usage,
+        thread_id=result.thread_id,
+    )
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(f"Review {receipt['status']}: {destination}")
+    return 0 if receipt["status"] == "completed" else 1
+
+
+async def _request_review(
+    args: argparse.Namespace, source: Path, prompt: str, env: dict[str, str]
+) -> CodexSessionResult:
+    return await run_codex_turn(
         prompt=prompt,
         developer_instructions=(
             f"Perform an explicit {args.purpose} review of the supplied brief and read-only source tree. "
@@ -222,17 +248,6 @@ async def _review(args: argparse.Namespace) -> int:
         component="strix-expert-review",
         operation=args.purpose,
     )
-    (destination / "report.md").write_text(result.text, encoding="utf-8")
-    receipt.update(
-        completed_at=datetime.now(timezone.utc).isoformat(),
-        status="failed" if result.error or not result.text.strip() else "completed",
-        error=result.error,
-        usage=result.usage,
-        thread_id=result.thread_id,
-    )
-    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    print(f"Review {receipt['status']}: {destination}")
-    return 0 if receipt["status"] == "completed" else 1
 
 
 def _positive_seconds(value: str) -> float:
